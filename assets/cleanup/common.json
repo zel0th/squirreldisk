@@ -1,6 +1,7 @@
 {"rules": [
  {"name": "Hugging Face", "os": "unix", "review": true, "cache": ["~/.cache/huggingface/", "$XDG_CACHE_HOME/huggingface/", "~/.cache/torch/", "~/.cache/whisper/", "~/.ollama/models/"]},
  {"name": "Hugging Face", "os": "windows", "review": true, "cache": ["~/.cache/huggingface/", "~/.cache/torch/", "~/.cache/whisper/", "~/.ollama/models/"]},
+ {"name": "Developer tools", "os": "macos", "review": true, "cache": ["~/Library/Caches/Homebrew/", "~/Library/Caches/com.openai.codex/", "~/Library/Caches/Codex/", "~/.cache/codex/", "~/.cache/Homebrew/", "~/Library/Application Support/Codex/Cache/", "~/Library/Application Support/Codex/Code Cache/", "~/Library/Application Support/Codex/GPUCache/"]},
  {"name": "macOS", "os": "macos", "cache": ["~/Library/Caches/*", "~/Library/Containers/*/Data/Library/Caches/*", "~/Library/Group Containers/*/Library/Caches/*"], "logs": ["~/Library/Logs/*", "~/Library/Containers/*/Data/Library/Logs/*"], "crash": ["~/Library/Logs/DiagnosticReports/*", "/Library/Logs/DiagnosticReports/*"]},
  {"name": "Chromium / Electron", "os": "macos", "cache": [
   "~/Library/Application Support/*/Cache/", "~/Library/Application Support/*/Code Cache/", "~/Library/Application Support/*/GPUCache/",

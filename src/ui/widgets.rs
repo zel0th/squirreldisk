@@ -319,6 +319,59 @@ pub fn choice_card(ui: &mut Ui, rect: Rect, id: Id, selected: bool, title: &str,
     resp
 }
 
+/// Height of the entire associated checkbox hit target, including wrapped text.
+pub fn checkbox_height(painter: &Painter, width: f32, label: &str) -> f32 {
+    let g = painter.layout(label.to_string(), font(13.0), Color32::WHITE, (width - 36.0).max(1.0));
+    (g.size().y + 12.0).max(28.0)
+}
+
+pub fn choice_height(painter: &Painter, width: f32, title: &str, subtitle: &str) -> f32 {
+    let room = (width - 84.0).max(1.0);
+    let title = painter.layout(title.to_string(), bold(13.5), Color32::WHITE, room);
+    let sub = painter.layout(subtitle.to_string(), font(11.5), Color32::WHITE, room);
+    (title.size().y + sub.size().y + 16.0).max(54.0)
+}
+
+pub fn wrapped_choice_card(ui: &mut Ui, rect: Rect, id: Id, selected: bool, title: &str, subtitle: &str, icon: Icon, theme: &Theme, enabled: bool) -> Response {
+    let resp = ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
+    if resp.hovered() && enabled { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+    let p = ui.painter();
+    let alpha = if enabled { 1.0 } else { 0.45 };
+    let fill = if selected { with_alpha(theme.accent, 0.22) } else if resp.hovered() && enabled { theme.surface_hi } else { theme.surface };
+    p.rect_filled(rect, cr(8.0), fill);
+    p.rect_stroke(rect, cr(8.0), Stroke::new(1.0, if selected { theme.accent } else { theme.stroke }), StrokeKind::Inside);
+    draw_icon(p, icon, Rect::from_center_size(Pos2::new(rect.left() + 26.0, rect.center().y), Vec2::splat(20.0)), with_alpha(theme.text_dim, alpha));
+    let room = (rect.width() - 84.0).max(1.0);
+    let tc = with_alpha(theme.text, alpha);
+    let sc = with_alpha(theme.text_dim, alpha);
+    let t = p.layout(title.to_string(), bold(13.5), tc, room);
+    let s = p.layout(subtitle.to_string(), font(11.5), sc, room);
+    let y = rect.center().y - (t.size().y + s.size().y + 3.0) / 2.0;
+    let sy = y + t.size().y + 3.0;
+    debug_assert!(t.size().x <= room + 1.0 && s.size().x <= room + 1.0 && sy + s.size().y <= rect.bottom());
+    p.galley(Pos2::new(rect.left() + 48.0, y), t, tc);
+    p.galley(Pos2::new(rect.left() + 48.0, sy), s, sc);
+    let dot = Pos2::new(rect.right() - 20.0, rect.center().y);
+    p.circle_stroke(dot, 7.0, Stroke::new(1.5, if selected { theme.accent } else { theme.text_faint }));
+    if selected { p.circle_filled(dot, 4.0, theme.accent); }
+    resp
+}
+
+pub fn wrapped_checkbox(ui: &mut Ui, rect: Rect, id: Id, value: &mut bool, label: &str, theme: &Theme) -> Response {
+    let mut resp = ui.interact(rect, id, Sense::click());
+    if resp.clicked() { *value = !*value; resp.mark_changed(); }
+    if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+    let painter = ui.painter();
+    let b = Rect::from_center_size(Pos2::new(rect.left() + 10.0, rect.center().y), Vec2::splat(18.0));
+    painter.rect_filled(b, cr(5.0), if *value { theme.warn } else { theme.surface_hi });
+    if *value { draw_icon(painter, Icon::Check, b.shrink(3.0), theme.bg_bottom); }
+    let g = painter.layout(label.to_string(), font(13.0), theme.text, (rect.width() - 36.0).max(1.0));
+    debug_assert!(g.size().x <= rect.width() - 28.0 && g.size().y <= rect.height());
+    painter.galley(Pos2::new(rect.left() + 28.0, rect.center().y - g.size().y / 2.0), g, theme.text);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, *value, label));
+    resp
+}
+
 pub fn checkbox(ui: &mut Ui, rect: Rect, id: Id, value: &mut bool, label: &str, theme: &Theme) -> Response {
     let resp = ui.interact(rect, id, Sense::click());
     if resp.clicked() {

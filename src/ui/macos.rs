@@ -40,11 +40,53 @@ pub fn set_dock_icon(png: &[u8]) {
     unsafe { app.setApplicationIconImage(Some(&image)) };
 }
 
-/// Whether the app has Full Disk Access. macOS has no API to ask for it or
-/// to check it: reading a file that only Full Disk Access opens is the usual
-/// test, and it never brings up a prompt.
-pub fn has_full_disk_access() -> bool {
-    std::fs::File::open("/Library/Application Support/com.apple.TCC/TCC.db").is_ok()
+/// macOS offers no public FDA status API. This is evidence of directory
+/// access by the running app, not a reading of TCC's database or a grant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiskAccess { Allowed, Denied, Unknown }
+
+fn access_evidence(results: impl IntoIterator<Item = std::io::Result<()>>) -> DiskAccess {
+    let (mut allowed, mut denied) = (0, 0);
+    for result in results {
+        match result {
+            Ok(()) => allowed += 1,
+            // EPERM is consistent with a privacy restriction. EACCES can
+            // instead be ordinary filesystem permissions/ACL, so is unknown.
+            Err(e) if e.raw_os_error() == Some(libc::EPERM) => denied += 1,
+            _ => {}
+        }
+    }
+    match (allowed, denied) {
+        (2, 0) => DiskAccess::Allowed,
+        (0, n) if n > 0 => DiskAccess::Denied,
+        _ => DiskAccess::Unknown,
+    }
+}
+
+/// Called only for explicit startup-disk scans or after opening Settings.
+/// Open FDA-protected directories without enumerating names or reading files.
+/// Missing directories or mixed evidence cannot prove FDA; no subprocess,
+/// no helper identity, no TCC database access.
+pub fn disk_access() -> DiskAccess {
+    let Some(home) = crate::settings::home_dir() else { return DiskAccess::Unknown };
+    access_evidence(["Library/Mail", "Library/Messages"].iter().map(|sub| {
+        std::fs::read_dir(home.join(sub)).map(drop)
+    }))
+}
+
+#[cfg(test)]
+mod disk_access_tests {
+    use super::*;
+    fn err(n: i32) -> std::io::Result<()> { Err(std::io::Error::from_raw_os_error(n)) }
+    #[test]
+    fn access_evidence_is_not_a_boolean_grant() {
+        assert_eq!(access_evidence([Ok(()), Ok(())]), DiskAccess::Allowed);
+        assert_eq!(access_evidence([err(libc::EPERM), err(libc::EPERM)]), DiskAccess::Denied);
+        assert_eq!(access_evidence([err(libc::EPERM), err(libc::ENOENT)]), DiskAccess::Denied);
+        assert_eq!(access_evidence([Ok(()), err(libc::EPERM)]), DiskAccess::Unknown);
+        assert_eq!(access_evidence([Ok(()), err(libc::ENOENT)]), DiskAccess::Unknown);
+        assert_eq!(access_evidence([err(libc::EACCES), err(libc::ENOENT)]), DiskAccess::Unknown);
+    }
 }
 
 /// Opens System Settings on Privacy & Security → Full Disk Access.

@@ -153,7 +153,7 @@ impl App {
                     }
                 }
                 #[cfg(target_os = "macos")]
-                Ok("fda") => self.open_modal(Modal::FullDiskAccess { target: Target::Folder(PathBuf::from("/")), checked: std::time::Instant::now() }),
+                Ok("fda") => self.open_modal(Modal::FullDiskAccess { target: Target::Folder(PathBuf::from("/")), checked: None }),
                 Ok("dupes-delete") => self.open_modal(Modal::DupesConfirm { ack: false, permanent: true }),
                 Ok("dupes-menu") => {
                     if let Some(d) = self.dupes.as_mut() {

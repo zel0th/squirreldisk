@@ -596,6 +596,20 @@ mod tests {
     }
 
     #[test]
+    fn developer_caches_require_review_and_codex_state_is_protected() {
+        let rules = Rules::compile(&[COMMON], &mac());
+        let safety = crate::safety::Rules::for_os(Os::Mac, Some("/Users/ann"));
+        let t = tree("/Users/ann", &["Library/Caches/Homebrew/downloads/", "Library/Caches/com.openai.codex/", "Library/Caches/OtherApp/", ".cache/codex/", ".codex/sessions/"]);
+        let m = rules.find_with(&t, &safety);
+        assert_eq!(m.hits.len(), 4);
+        for hit in &m.hits {
+            let path = t.path(hit.node);
+            assert_eq!(rules.rule(hit.rule).review, !path.ends_with("OtherApp"), "{path}");
+        }
+        assert!(safety.check("/Users/ann/.codex/sessions").is_forbidden());
+    }
+
+    #[test]
     fn deep_keys_stop_at_what_they_find_and_at_exceptions() {
         let rules = Rules::compile(&[r#"{"rules": [{"name": "npm", "build": ["~/**/node_modules/"], "except": ["~/.*/", "~/Library/"]}]}"#], &mac());
         let t = tree(

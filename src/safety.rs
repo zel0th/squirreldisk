@@ -140,8 +140,13 @@ impl Rules {
                     for sub in ["Library", "Documents", "Desktop", "Pictures", "Music", "Movies", "Downloads", ".config", ".local", "Applications"] {
                         r.forbidden_exact.push(under(sub));
                     }
-                    for sub in [".ssh", ".gnupg", "Library/Keychains", ".password-store", "Library/Mobile Documents"] {
+                    for sub in [".ssh", ".gnupg", "Library/Keychains", ".password-store", "Library/Mobile Documents", ".codex"] {
                         r.forbidden_trees.push(under(sub));
+                    }
+                    if os == Os::Mac {
+                        for sub in ["Library/Caches/Homebrew", "Library/Caches/com.openai.codex", "Library/Caches/Codex", ".cache/codex", ".cache/Homebrew"] {
+                            r.caution_trees.push(under(sub));
+                        }
                     }
                     for sub in ["Library", ".config", ".local/share"] {
                         r.caution_trees.push(under(sub));
@@ -263,6 +268,8 @@ mod tests {
         assert!(r.check("/System/Library/x").is_forbidden());
         assert!(r.check("/Users").is_forbidden());
         assert!(r.check("/Users/me").is_forbidden());
+        assert!(r.check("/Users/me/.codex/sessions").is_forbidden());
+        assert!(matches!(r.check("/Users/me/Library/Caches/Homebrew/downloads"), Verdict::Caution(_)));
         assert!(r.check("/Users/me/").is_forbidden());
         assert!(r.check("/Users/me/.ssh/id_rsa").is_forbidden());
         assert!(r.check("/private").is_forbidden()); // ancestor of /private/etc

@@ -290,9 +290,9 @@ pub enum Modal {
     DupesConfirm { ack: bool, permanent: bool },
     DupesRemoving { finished_at: Option<Instant> },
     /// macOS: before a scan, explains how to give Full Disk Access (asked
-    /// again at every scan until it is on). `checked`: when it was last tested.
+    /// once per launch for startup-disk scans. `checked` is set after Settings opens.
     #[cfg(target_os = "macos")]
-    FullDiskAccess { target: Target, checked: Instant },
+    FullDiskAccess { target: Target, checked: Option<Instant> },
 }
 
 /// Drives the animated Dock tile on macOS.
@@ -323,6 +323,8 @@ pub struct App {
     pub volumes_at: Instant,
     pub modal: Option<Modal>,
     pub modal_opened: Instant,
+    #[cfg(target_os = "macos")]
+    pub fda_explained: bool,
     pub toasts: Toasts,
     pub drag: Option<Drag>,
     pub particles: Particles,
@@ -535,7 +537,7 @@ impl App {
             let s = scans.clone();
             let _ = crate::ipc::serve(socket, move |request| crate::cli::answer(&s, request));
         }
-        App {
+        let mut app = App {
             themes: theme::all(),
             theme,
             sounds: Some(Sounds::new(Some(cc.egui_ctx.clone()))),
@@ -546,6 +548,8 @@ impl App {
             volumes_at: Instant::now(),
             modal: None,
             modal_opened: Instant::now(),
+            #[cfg(target_os = "macos")]
+            fda_explained: false,
             toasts: Toasts::default(),
             drag: None,
             particles: Particles::default(),
@@ -583,7 +587,9 @@ impl App {
             dupes: None,
             cleanup: None,
             settings,
-        }
+        };
+        app.verify_delete_dialog_if_requested();
+        app
     }
 
     /// Gives `squirreldisk scan` the finished scans of local folders.
@@ -639,7 +645,7 @@ impl App {
 
     /// Registers a clickable rect (only needed by the demo director).
     pub fn mark(&mut self, name: impl Into<String>, rect: Rect) {
-        if self.director.is_some() {
+        if self.director.is_some() || (scan::demo::enabled() && std::env::var_os("SQD_NATIVE_DIALOG_REPORT").is_some()) {
             self.marks.insert(name.into(), rect);
         }
     }
@@ -748,9 +754,17 @@ impl App {
             }
         }
         #[cfg(target_os = "macos")]
-        if matches!(target, Target::Volume(_) | Target::Folder(_)) && !scan::demo::enabled() && !super::macos::has_full_disk_access() {
-            self.open_modal(Modal::FullDiskAccess { target, checked: Instant::now() });
-            return;
+        if matches!(&target, Target::Volume(v) if v.is_boot) && !scan::demo::enabled() {
+            use super::macos::DiskAccess;
+            let access = super::macos::disk_access();
+            if access != DiskAccess::Allowed && !self.fda_explained {
+                self.fda_explained = true;
+                if access == DiskAccess::Denied {
+                    self.open_modal(Modal::FullDiskAccess { target, checked: None });
+                    return;
+                }
+                self.toasts.push(crate::i18n::tr("Full Disk Access could not be verified. Inaccessible folders will be skipped.").into(), self.theme.warn);
+            }
         }
         self.begin_session(target);
     }
@@ -896,6 +910,7 @@ impl App {
     }
 
     pub fn start_delete(&mut self, session: usize, items: Vec<DeleteItem>, mode: delete::Mode) {
+        assert!(!(scan::demo::enabled() && std::env::var_os("SQD_NATIVE_DIALOG_REPORT").is_some()), "diagnostic must never invoke deletion");
         let Some(s) = self.sessions.get_mut(session) else { return };
         let (source, root) = {
             let t = s.tree.read().unwrap();

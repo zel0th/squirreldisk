@@ -73,6 +73,74 @@ pub(super) fn wrapped(ui: &Ui, pos: Pos2, width: f32, text: &str, f: egui::FontI
 }
 
 impl App {
+    /// Hosted demo diagnostic renders the production confirmation entry point
+    /// with synthetic nodes, without reading or deleting those paths.
+    pub fn verify_delete_dialog_if_requested(&mut self) {
+        if !crate::scan::demo::enabled() { return; }
+        let Some(report) = std::env::var_os("SQD_NATIVE_DIALOG_REPORT") else { return };
+        use super::app::Session;
+        use crate::tree::{Kind, Source, Tree};
+        let mut session = Session::new(Target::Folder("/Library/Caches/SquirrelDisk-fixture".into()));
+        let mut tree = Tree::new("/Library/Caches/SquirrelDisk-fixture", "Fixture", Source::Local);
+        let root = tree.root;
+        let mut nodes = Vec::new();
+        for n in 0..6 {
+            nodes.push(tree.add_child_sized(root, &format!("Synthetic-long-name-{n}-{}", "abcdefgh".repeat(16)), Kind::File, 65536, 1));
+        }
+        session.tree = Arc::new(std::sync::RwLock::new(tree));
+        self.sessions.push(session);
+        let mut text = String::new();
+        let mut success = true;
+        for language in ["ru", "en"] {
+            crate::i18n::set_language(language);
+            for (width, height) in [(860.0, 560.0), (1180.0, 760.0)] {
+                for selected in 0..4 {
+                    self.open_delete_nodes(0, nodes.clone());
+                    if let Some(Modal::ConfirmDelete { mode, .. }) = &mut self.modal { *mode = selected; }
+                    let ctx = egui::Context::default();
+                    super::app::install_fonts(&ctx, language, false);
+                    self.modal_opened = Instant::now() - std::time::Duration::from_secs(1);
+                    let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, height))), ..Default::default() };
+                    for _ in 0..3 {
+                        self.marks.clear();
+                        let _ = ctx.run_ui(input(), |ui| self.modal_ui(ui.ctx()));
+                    }
+                    let rect = |key: &str| self.marks.get(key).copied().unwrap_or(Rect::NOTHING);
+                    let card = rect("delete-card");
+                    let body = rect("delete-body");
+                    let ack = rect("ack");
+                    let ack_text = rect("ack-text");
+                    let go = rect("del-go");
+                    let go_text = rect("del-go-text");
+                    let cancel = rect("del-cancel");
+                    let inside = |outer: Rect, inner: Rect| inner.is_positive() && outer.contains(inner.min) && outer.contains(inner.max);
+                    let warning = rect("delete-warning");
+                    let before = inside(card, body) && inside(card, ack) && inside(ack, ack_text) && inside(card, go) && inside(go, go_text)
+                        && inside(card, cancel) && body.bottom() <= ack.top() && ack.bottom() <= go.top() && cancel.right() < go.left()
+                        && (selected != 1 || (inside(card, warning) && body.bottom() <= warning.top() && warning.bottom() <= ack.top()))
+                        && (0..4).all(|k| self.marks.contains_key(&format!("mode-{k}-fits")))
+                        && !self.marks.contains_key("del-go-enabled");
+                    // Click inside the actual label, not the checkbox glyph.
+                    let point = ack_text.center();
+                    for pressed in [true, false] {
+                        let mut raw = input();
+                        raw.events = vec![egui::Event::PointerMoved(point), egui::Event::PointerButton { pos: point, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }];
+                        self.marks.clear();
+                        let _ = ctx.run_ui(raw, |ui| self.modal_ui(ui.ctx()));
+                    }
+                    let toggled = matches!(&self.modal, Some(Modal::ConfirmDelete { ack: true, .. }));
+                    let enabled = self.marks.contains_key("del-go-enabled");
+                    let expected_enabled = selected < 2; // backup destinations intentionally empty
+                    let pass = before && toggled && enabled == expected_enabled;
+                    success &= pass;
+                    text.push_str(&format!("{language} {width}x{height} mode={selected} in_bounds={before} label_click={toggled} action_enabled={enabled} pass={pass}\n"));
+                }
+            }
+        }
+        success &= std::fs::write(report, text).is_ok();
+        std::process::exit(if success { 0 } else { 1 });
+    }
+
     pub fn modal_ui(&mut self, ctx: &egui::Context) {
         let Some(modal) = self.modal.take() else { return };
         MARKS.with(|m| m.borrow_mut().clear());
@@ -161,26 +229,26 @@ impl App {
     /// permission prompt for every protected folder. "Scan without it" goes
     /// on as before, prompts included.
     #[cfg(target_os = "macos")]
-    fn full_disk_access_modal(&mut self, ctx: &egui::Context, target: Target, mut checked: Instant) -> Option<Modal> {
+    fn full_disk_access_modal(&mut self, ctx: &egui::Context, target: Target, mut checked: Option<Instant>) -> Option<Modal> {
         let theme = self.theme.clone();
         // turning it on can take effect without a relaunch: keep checking
-        if checked.elapsed() > std::time::Duration::from_secs(1) {
-            checked = Instant::now();
-            if super::macos::has_full_disk_access() {
-                self.toasts.push(tr("Full Disk Access is on").into(), theme.accent);
+        if checked.is_some_and(|t| t.elapsed() > std::time::Duration::from_secs(3)) {
+            checked = Some(Instant::now());
+            if super::macos::disk_access() == super::macos::DiskAccess::Allowed {
+                self.toasts.push(tr("Protected folders are accessible").into(), theme.accent);
                 self.begin_session(target);
                 return None;
             }
         }
-        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        if checked.is_some() { ctx.request_repaint_after(std::time::Duration::from_secs(3)); }
         let (mut open, mut skip, mut close) = (false, false, false);
         let bd = modal_frame(ctx, self.modal_opened, Vec2::new(580.0, 430.0), &theme, |ui, card| {
-            title(ui, card, tr("Give SquirrelDisk Full Disk Access"), None, &theme);
+            title(ui, card, tr("Check SquirrelDisk disk access"), None, &theme);
             close = close_button(ui, card, &theme);
             let x0 = card.left() + 28.0;
             let w = card.width() - 56.0;
             let mut y = card.top() + 70.0;
-            let intro = tr("Without it, macOS asks again for each protected folder the scan reaches, like Desktop, Documents, Downloads or other apps' data. With it, SquirrelDisk sees the whole disk in one go.");
+            let intro = tr("macOS denied access to protected folders in this process. If access is already enabled, quit and reopen SquirrelDisk. You can also scan accessible folders now.");
             y += wrapped(ui, Pos2::new(x0, y), w, intro, font(13.0), theme.text_dim) + 20.0;
             let steps = [
                 tr("Click Open System Settings below."),
@@ -193,7 +261,7 @@ impl App {
                 ui.painter().text(c, Align2::CENTER_CENTER, (k + 1).to_string(), bold(12.0), Color32::WHITE);
                 y += wrapped(ui, Pos2::new(x0 + 34.0, y + 1.0), w - 34.0, step, font(13.0), theme.text).max(22.0) + 14.0;
             }
-            let note = tr("This reminder shows before every scan until Full Disk Access is on.");
+            let note = tr("Inaccessible folders are skipped. This reminder is shown at most once per launch.");
             wrapped(ui, Pos2::new(x0, y + 4.0), w, note, font(12.0), theme.text_faint);
             let p = ui.painter();
             let label_w = |s: &str| p.layout_no_wrap(s.to_string(), bold(13.0), theme.text).size().x + 52.0;
@@ -206,8 +274,10 @@ impl App {
         });
         if open {
             super::macos::open_full_disk_access_settings();
+            checked = Some(Instant::now());
         }
         if skip {
+            self.toasts.push(tr("Inaccessible folders are skipped.").into(), theme.warn);
             self.begin_session(target);
             return None;
         }
@@ -632,110 +702,159 @@ impl App {
         let mut close = false;
         let mut confirm = false;
         let mut browse = false;
-        let list_rows = items.len().min(5);
-        let show_secure = mode == 1 && local;
-        let for_good = mode == 1;
-        let height = 330.0 + list_rows as f32 * 44.0 + if caution { 36.0 } else { 0.0 } + if mode >= 2 { 52.0 } else { 0.0 } + if show_secure { 58.0 } else { 0.0 } + if for_good { 44.0 } else { 0.0 };
-        let bd = modal_frame(ctx, self.modal_opened, Vec2::new(640.0, height), &theme, |ui, card| {
+        // The footer remains visible at the minimum window size; the details
+        // scroll rather than sharing fixed coordinates with the action buttons.
+        let bd = modal_frame(ctx, self.modal_opened, Vec2::new(720.0, 760.0), &theme, |ui, card| {
             let n = ok_items.len();
             let t = if n == 1 { tr("Delete 1 item?").to_string() } else { trf("Delete {count} items?", &[("count", &n)]) };
             title(ui, card, &t, Some(&trf("{size} will be freed", &[("size", &fmt_size(total))])), &theme);
             close = close_button(ui, card, &theme);
             let x0 = card.left() + 28.0;
             let w = card.width() - 56.0;
-            let mut y = card.top() + 92.0;
-            for it in items.iter().take(5) {
-                let r = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(w, 40.0));
-                let p = ui.painter();
-                let (icon, col, note) = match &it.verdict {
-                    Verdict::Ok => (Icon::Check, theme.ok, None),
-                    Verdict::Caution(why) => (Icon::Warning, theme.warn, Some(tr_reason(why))),
-                    Verdict::Forbidden(why) => (Icon::Shield, theme.danger, Some(trf("protected, will be skipped: {reason}", &[("reason", &tr_reason(why))]))),
-                };
-                p.rect_filled(r, cr(10.0), with_alpha(theme.bg_bottom, 0.45));
-                widgets::draw_icon(p, icon, Rect::from_center_size(Pos2::new(r.left() + 18.0, r.center().y), Vec2::splat(14.0)), col);
-                let lw = w - 150.0;
-                p.text(Pos2::new(r.left() + 36.0, r.top() + 13.0), Align2::LEFT_CENTER, widgets::truncate(p, &it.name, &bold(12.5), lw), bold(12.5), if it.verdict.is_forbidden() { theme.text_faint } else { theme.text });
-                let second = note.unwrap_or_else(|| it.path.clone());
-                p.text(Pos2::new(r.left() + 36.0, r.top() + 28.0), Align2::LEFT_CENTER, widgets::truncate(p, &second, &font(11.0), lw), font(11.0), if it.verdict == Verdict::Ok { theme.text_faint } else { col });
-                p.text(Pos2::new(r.right() - 12.0, r.center().y), Align2::RIGHT_CENTER, fmt_size(it.size), bold(12.5), theme.text_dim);
-                y += 44.0;
-            }
-            if items.len() > 5 {
-                ui.painter().text(Pos2::new(x0 + 4.0, y), Align2::LEFT_TOP, trf("and {count} more…", &[("count", &(items.len() - 5))]), font(12.0), theme.text_faint);
-                y += 20.0;
-            }
-            y += 8.0;
-            // modes
-            let gap = 10.0;
-            let cw = (w - gap) / 2.0;
-            let modes: [(&str, &str, Icon, bool); 4] = [
-                (tr("Move to Trash"), tr("Recoverable from the system trash"), Icon::Trash, local),
-                (tr("Delete permanently"), tr("Frees space now, no undo"), Icon::Bolt, true),
-                (tr("Back up, then delete"), tr("Copy to a folder (e.g. external disk)"), Icon::External, true),
-                (tr("Cloud backup, then delete"), if has_rclone { tr("Upload with rclone first") } else { tr("Needs rclone") }, Icon::Cloud, local && has_rclone),
-            ];
-            for (k, (tt, sub, icon, en)) in modes.iter().enumerate() {
-                let r = Rect::from_min_size(Pos2::new(x0 + (k % 2) as f32 * (cw + gap), y + (k / 2) as f32 * 62.0), Vec2::new(cw, 54.0));
-                mark(format!("mode-{k}"), r);
-                if widgets::choice_card(ui, r, Id::new(("mode", k)), mode == k, tt, sub, *icon, &theme, *en).clicked() {
-                    mode = k;
-                }
-            }
-            y += 128.0;
-            if mode == 2 {
-                let r = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(w - 110.0, 38.0));
-                widgets::text_input(ui, r, Id::new("bk-folder"), &mut backup_folder, tr("Backup folder, e.g. /Volumes/External"), &theme);
-                let b = Rect::from_min_size(Pos2::new(x0 + w - 100.0, y + 2.0), Vec2::new(100.0, 34.0));
-                browse = widgets::button(ui, b, Id::new("bk-browse"), tr("Browse…"), Some(Icon::Folder), BtnStyle::Subtle, &theme).clicked();
-                y += 52.0;
-            } else if mode == 3 {
-                let r = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(w, 38.0));
-                widgets::text_input(ui, r, Id::new("bk-remote"), &mut backup_remote, "remote:bucket/backups", &theme);
-                y += 52.0;
-            }
-            if show_secure {
-                let r = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(w, 24.0));
-                mark("secure", r);
-                widgets::checkbox(ui, r, Id::new("secure"), &mut secure, tr("Secure erase: overwrite files before deleting them"), &theme);
-                let hint = tr("3 passes (DoD 5220.22-M). On SSDs and APFS some old data may survive: disk encryption protects it fully.");
-                wrapped(ui, Pos2::new(x0 + 28.0, y + 22.0), w - 28.0, hint, font(11.0), theme.text_faint);
-                y += 58.0;
-            }
-            if for_good {
-                // nothing comes back from here: say it plainly
-                let r = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(w, 36.0));
+            let ack_label = tr("I know some items are app or system data and want to delete them anyway");
+            let ack_h = if caution { widgets::checkbox_height(ui.painter(), w, ack_label) + 8.0 } else { 0.0 };
+            let warn_label = tr("Deleted files can't be recovered, not even from the Trash. Keep a backup of anything you may need.");
+            let warning_h = if mode == 1 {
+                (ui.painter().layout(warn_label.to_string(), font(11.5), theme.text, w - 46.0).size().y + 16.0).max(36.0) + 8.0
+            } else { 0.0 };
+            let footer_top = card.bottom() - 70.0 - ack_h - warning_h;
+            let body = Rect::from_min_max(Pos2::new(x0, card.top() + 88.0), Pos2::new(x0 + w, footer_top - 8.0));
+            // Evaluate the selected mode once for this frame; changes take
+            // effect next frame, so unrendered controls cannot be activated.
+            let selected = mode;
+            let show_secure = selected == 1 && local;
+            mark("delete-card", card);
+            mark("delete-body", body);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+                ui.set_clip_rect(body.intersect(ui.clip_rect()));
+                egui::ScrollArea::vertical().id_salt("delete-details").max_height(body.height()).auto_shrink([false, false]).show(ui, |ui| {
+                    let w = ui.available_width().min(body.width() - 12.0);
+                    let x0 = ui.cursor().min.x;
+                    let start_y = ui.cursor().min.y;
+                    let mut y = start_y;
+                    // All warnings and full paths are wrapped, including long
+                    // path components; no ellipsis hides a safety warning.
+                    for it in items.iter().take(5) {
+                        let p = ui.painter();
+                        let (icon, col, note) = match &it.verdict {
+                            Verdict::Ok => (Icon::Check, theme.ok, None),
+                            Verdict::Caution(why) => (Icon::Warning, theme.warn, Some(tr_reason(why))),
+                            Verdict::Forbidden(why) => (Icon::Shield, theme.danger, Some(trf("protected, will be skipped: {reason}", &[("reason", &tr_reason(why))]))),
+                        };
+                        let lw = (w - 130.0).max(1.0);
+                        let name = p.layout(it.name.clone(), bold(12.5), theme.text, lw);
+                        let path = p.layout(it.path.clone(), font(11.0), theme.text_faint, lw);
+                        let note = note.map(|n| p.layout(n, font(11.0), col, lw));
+                        let h = (name.size().y + path.size().y + note.as_ref().map_or(0.0, |g| g.size().y + 3.0) + 19.0).max(44.0);
+                        let r = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(w, h));
+                        p.rect_filled(r, cr(10.0), with_alpha(theme.bg_bottom, 0.45));
+                        widgets::draw_icon(p, icon, Rect::from_center_size(Pos2::new(r.left() + 18.0, r.top() + 20.0), Vec2::splat(14.0)), col);
+                        let mut ty = r.top() + 8.0;
+                        let tx = r.left() + 36.0;
+                        for (g, color) in [(name, theme.text), (path, theme.text_faint)] {
+                            let gh = g.size().y;
+                            p.galley(Pos2::new(tx, ty), g, color);
+                            ty += gh + 2.0;
+                        }
+                        if let Some(note) = note { p.galley(Pos2::new(tx, ty), note, col); }
+                        p.text(Pos2::new(r.right() - 12.0, r.top() + 16.0), Align2::RIGHT_CENTER, fmt_size(it.size), bold(12.5), theme.text_dim);
+                        y += h + 6.0;
+                    }
+                    if items.len() > 5 {
+                        y += wrapped(ui, Pos2::new(x0, y), w, &trf("and {count} more…", &[("count", &(items.len() - 5))]), font(12.0), theme.text_faint) + 8.0;
+                    }
+                    y += 8.0;
+                    let gap = 10.0;
+                    let cw = (w - gap) / 2.0;
+                    let modes = [
+                        (tr("Move to Trash"), tr("Recoverable from the system trash"), Icon::Trash, local),
+                        (tr("Delete permanently"), tr("Frees space now, no undo"), Icon::Bolt, true),
+                        (tr("Back up, then delete"), tr("Copy to a folder (e.g. external disk)"), Icon::External, true),
+                        (tr("Cloud backup, then delete"), if has_rclone { tr("Upload with rclone first") } else { tr("Needs rclone") }, Icon::Cloud, local && has_rclone),
+                    ];
+                    for row in 0..2 {
+                        let h = (row*2..row*2+2).map(|k| widgets::choice_height(ui.painter(), cw, modes[k].0, modes[k].1)).fold(54.0_f32, f32::max);
+                        for col in 0..2 {
+                            let k = row*2+col;
+                            let (tt, sub, icon, en) = modes[k];
+                            let r = Rect::from_min_size(Pos2::new(x0 + col as f32 * (cw + gap), y), Vec2::new(cw, h));
+                            mark(format!("mode-{k}"), r);
+                            let room = cw - 84.0;
+                            let title = ui.painter().layout(tt.to_string(), bold(13.5), theme.text, room);
+                            let subtitle_g = ui.painter().layout(sub.to_string(), font(11.5), theme.text_dim, room);
+                            if title.size().x <= room + 1.0 && subtitle_g.size().x <= room + 1.0 && title.size().y + subtitle_g.size().y + 16.0 <= h + 1.0 {
+                                mark(format!("mode-{k}-fits"), r);
+                            }
+                            if widgets::wrapped_choice_card(ui, r, Id::new(("mode", k)), selected == k, tt, sub, icon, &theme, en).clicked() { mode = k; }
+                        }
+                        y += h + 10.0;
+                    }
+                    if selected == 2 {
+                        let bw = (ui.painter().layout_no_wrap(tr("Browse…").to_string(), bold(13.0), theme.text).size().x + 54.0).max(110.0);
+                        let r = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(w - bw - 10.0, 38.0));
+                        widgets::text_input(ui, r, Id::new("bk-folder"), &mut backup_folder, tr("Backup folder, e.g. /Volumes/External"), &theme);
+                        let b = Rect::from_min_size(Pos2::new(r.right() + 10.0, y), Vec2::new(bw, 38.0));
+                        browse = widgets::button(ui, b, Id::new("bk-browse"), tr("Browse…"), Some(Icon::Folder), BtnStyle::Subtle, &theme).clicked();
+                        y += 46.0;
+                        if !backup_folder.trim().is_empty() && !std::path::Path::new(backup_folder.trim()).is_dir() {
+                            y += wrapped(ui, Pos2::new(x0, y), w, tr("Folder not found"), font(12.0), theme.danger) + 8.0;
+                        }
+                    } else if selected == 3 {
+                        let r = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(w, 38.0));
+                        widgets::text_input(ui, r, Id::new("bk-remote"), &mut backup_remote, "remote:bucket/backups", &theme);
+                        y += 46.0;
+                    }
+                    if show_secure {
+                        let label = tr("Secure erase: overwrite files before deleting them");
+                        let h = widgets::checkbox_height(ui.painter(), w, label);
+                        let r = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(w, h));
+                        mark("secure", r);
+                        widgets::wrapped_checkbox(ui, r, Id::new("secure"), &mut secure, label, &theme);
+                        y += h;
+                        let hint = tr("3 passes (DoD 5220.22-M). On SSDs and APFS some old data may survive: disk encryption protects it fully.");
+                        y += wrapped(ui, Pos2::new(x0 + 28.0, y), w - 28.0, hint, font(11.0), theme.text_faint) + 8.0;
+                    }
+                    ui.allocate_rect(Rect::from_min_max(Pos2::new(x0, start_y), Pos2::new(x0 + w, y)), Sense::hover());
+                });
+            });
+            if selected == 1 {
+                let r = Rect::from_min_size(Pos2::new(x0, footer_top), Vec2::new(w, warning_h - 8.0));
+                mark("delete-warning", r);
+                let g = ui.painter().layout(warn_label.to_string(), font(11.5), theme.text, w - 46.0);
                 ui.painter().rect_filled(r, widgets::cr(8.0), with_alpha(theme.danger, 0.12));
                 widgets::draw_icon(ui.painter(), Icon::Warning, Rect::from_center_size(Pos2::new(r.left() + 18.0, r.center().y), Vec2::splat(15.0)), theme.danger);
-                let msg = tr("Deleted files can't be recovered, not even from the Trash. Keep a backup of anything you may need.");
-                let g = ui.painter().layout(msg.to_string(), font(11.5), theme.text, w - 46.0);
                 ui.painter().galley(Pos2::new(r.left() + 34.0, r.center().y - g.size().y / 2.0), g, theme.text);
-                y += 44.0;
             }
             if caution {
-                let r = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(w, 28.0));
-                widgets::checkbox(ui, r, Id::new("ack"), &mut ack, tr("I know some items are app or system data and want to delete them anyway"), &theme);
+                let r = Rect::from_min_size(Pos2::new(x0, footer_top + warning_h), Vec2::new(w, ack_h - 8.0));
+                mark("ack", r);
+                let g = ui.painter().layout(ack_label.to_string(), font(13.0), theme.text, w - 36.0);
+                mark("ack-text", Rect::from_min_size(Pos2::new(r.left() + 28.0, r.center().y - g.size().y / 2.0), g.size()));
+                widgets::wrapped_checkbox(ui, r, Id::new("ack"), &mut ack, ack_label, &theme);
             }
-            let backup_ok = match mode {
+            let backup_ok = match selected {
                 2 => !backup_folder.trim().is_empty() && std::path::Path::new(backup_folder.trim()).is_dir(),
                 3 => backup_remote.contains(':'),
                 _ => true,
             };
-            let enabled = !ok_items.is_empty() && backup_ok && (!caution || ack);
-            let label = match mode {
+            let enabled = mode == selected && !ok_items.is_empty() && backup_ok && (!caution || ack);
+            let label = match selected {
                 0 => tr("Move to Trash"),
                 2 | 3 => tr("Back up & delete"),
                 _ if secure && show_secure => tr("Securely erase"),
                 _ => tr("Delete forever"),
             };
-            let b = Rect::from_min_size(Pos2::new(card.right() - 196.0, card.bottom() - 60.0), Vec2::new(168.0, 38.0));
+            let bw = (ui.painter().layout_no_wrap(label.to_string(), bold(13.0), theme.text).size().x + 54.0).max(168.0);
+            let cw = (ui.painter().layout_no_wrap(tr("Cancel").to_string(), bold(13.0), theme.text).size().x + 32.0).max(100.0);
+            let b = Rect::from_min_size(Pos2::new(card.right() - 28.0 - bw, card.bottom() - 60.0), Vec2::new(bw, 38.0));
             mark("del-go", b);
+            let g = ui.painter().layout_no_wrap(label.to_string(), bold(13.0), theme.text);
+            mark("del-go-text", Rect::from_center_size(b.center() + Vec2::new(11.0, 0.0), g.size()));
             confirm = widgets::button_ex(ui, b, Id::new("del-go"), label, Some(Icon::Trash), BtnStyle::Danger, &theme, enabled).clicked();
-            let c = Rect::from_min_size(Pos2::new(card.right() - 306.0, card.bottom() - 60.0), Vec2::new(100.0, 38.0));
+            if enabled { mark("del-go-enabled", b); }
+            let c = Rect::from_min_size(Pos2::new(b.left() - 10.0 - cw, b.top()), Vec2::new(cw, 38.0));
+            mark("del-cancel", c);
             close |= widgets::button(ui, c, Id::new("del-cancel"), tr("Cancel"), None, BtnStyle::Ghost, &theme).clicked();
-            if mode == 2 && !backup_folder.trim().is_empty() && !backup_ok {
-                ui.painter().text(Pos2::new(x0, card.bottom() - 40.0), Align2::LEFT_CENTER, tr("Folder not found"), font(12.0), theme.danger);
-            }
         });
         if browse {
             if let Some(p) = rfd::FileDialog::new().set_title(tr("Choose where to put the backup")).pick_folder() {

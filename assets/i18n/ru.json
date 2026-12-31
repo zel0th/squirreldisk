@@ -427,5 +427,11 @@
   "Free software under the GNU AGPL 3.0, distributed without warranty. Back up important files before deleting them.": "Свободное ПО под лицензией GNU AGPL 3.0, распространяется без гарантий. Перед удалением важных файлов сделайте их копию.",
   "Read the license": "Прочитать лицензию",
   "Deleted files can't be recovered, not even from the Trash. Keep a backup of anything you may need.": "Безвозвратно удалённые файлы нельзя восстановить даже из Корзины. Сохраните резервную копию нужных данных.",
-  "Off: compares the start, the end and dozens of spots spread over each big file, which tells photos and videos apart in practice. On: reads every byte, certain but much slower on big videos and slow cards.": "Выкл.: сравнивает начало, конец и десятки участков каждого большого файла, что на практике позволяет различать фото и видео. Вкл.: сравнивает каждый байт; точнее, но намного медленнее для больших видео и медленных карт памяти."
+  "Off: compares the start, the end and dozens of spots spread over each big file, which tells photos and videos apart in practice. On: reads every byte, certain but much slower on big videos and slow cards.": "Выкл.: сравнивает начало, конец и десятки участков каждого большого файла, что на практике позволяет различать фото и видео. Вкл.: сравнивает каждый байт; точнее, но намного медленнее для больших видео и медленных карт памяти.",
+  "Full Disk Access could not be verified. Inaccessible folders will be skipped.": "Не удалось проверить полный доступ к диску. Недоступные папки будут пропущены.",
+  "Protected folders are accessible": "Защищённые папки доступны",
+  "Check SquirrelDisk disk access": "Проверьте доступ SquirrelDisk к диску",
+  "macOS denied access to protected folders in this process. If access is already enabled, quit and reopen SquirrelDisk. You can also scan accessible folders now.": "macOS ограничила доступ к защищённым папкам для текущего процесса. Если разрешение уже выдано, завершите работу SquirrelDisk и откройте его снова. Можно продолжить сканирование доступных папок.",
+  "Inaccessible folders are skipped. This reminder is shown at most once per launch.": "Недоступные папки пропускаются. Напоминание показывается не чаще одного раза за запуск.",
+  "Inaccessible folders are skipped.": "Недоступные папки пропускаются."
 }

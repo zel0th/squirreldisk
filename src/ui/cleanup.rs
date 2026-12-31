@@ -431,6 +431,9 @@ impl App {
                     if on_cb {
                         let to = state != 2;
                         for r in &g.rows {
+                            // Tool caches require an individual selection, not
+                            // accidental inclusion in a bulk selection.
+                            if to && Rules::builtin().rule(r.0.rule).name == "Developer tools" { continue; }
                             c.picked.insert(r.0.node, to);
                         }
                         self.sfx(Sfx::Blip);
