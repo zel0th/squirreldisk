@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 /// executable itself lives on a temporary mount), else the executable.
 fn target() -> Option<PathBuf> {
     #[cfg(all(unix, not(target_os = "macos")))]
-    if let Some(p) = crate::update::appimage_path() {
+    if let Some(p) = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_file()) {
         return Some(p);
     }
     let exe = std::env::current_exe().ok()?;

@@ -15,8 +15,6 @@
 //! * `SQD_SCREEN=dupes`      open the duplicate finder; `SQD_DUPES_PICK=1` shows
 //!   made-up results, opening the biggest set; `SQD_DUPES=<folder>,<folder>`
 //!   compares these, and `SQD_DUPES_SELECT=1` opens the biggest set once done
-//! * `SQD_UPDATE=available|downloading|ready` fake an update, to see the button
-//!   and the update window; `SQD_UPDATE_NOTES=<file>` gives its release notes
 
 use super::app::{App, Modal, Target};
 use eframe::egui;
@@ -46,17 +44,6 @@ impl Debug {
 
 impl App {
     pub fn debug_hooks(&mut self, ctx: &egui::Context) {
-        if let Ok(u) = std::env::var("SQD_UPDATE") {
-            use crate::update::{Release, State};
-            let notes = std::env::var("SQD_UPDATE_NOTES").ok().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
-            let release = Release { version: "9.9.9".into(), notes, asset_url: (!self.settings.auto_install).then(String::new), app_url: None };
-            *self.updater.latest.lock().unwrap() = Some(release.clone());
-            *self.updater.state.lock().unwrap() = match u.as_str() {
-                "available" => State::Available(release),
-                "downloading" => State::Downloading,
-                _ => State::Ready("9.9.9".into()),
-            };
-        }
         if !self.debug.started {
             self.debug.started = true;
             if let Some(z) = std::env::var("SQD_ZOOM").ok().and_then(|z| z.parse::<f32>().ok()) {

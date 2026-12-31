@@ -53,9 +53,6 @@ pub struct Settings {
     pub sound: bool,
     pub volume: f32,
     pub shader_fx: bool,
-    pub auto_update: bool,
-    /// Download new versions in the background; they're applied on restart.
-    pub auto_install: bool,
     pub rings: usize,
     /// "sunburst" (default) or "treemap".
     pub chart_style: String,
@@ -63,11 +60,6 @@ pub struct Settings {
     pub ssh_history: Vec<String>,
     pub backup_folder: Option<String>,
     pub backup_remote: Option<String>,
-    pub skipped_version: Option<String>,
-    /// Choose sponsors from on-device signals (nothing is sent).
-    pub personalized_sponsors: bool,
-    /// Send anonymous daily view totals / count clicks.
-    pub sponsor_measurement: bool,
     /// "Scan with SquirrelDisk" in the file manager's menu for folders.
     pub folder_menu: bool,
     /// The `squirreldisk` command was set up (or tried) at first launch.
@@ -84,17 +76,12 @@ impl Default for Settings {
             sound: false,
             volume: 0.6,
             shader_fx: true,
-            auto_update: false,
-            auto_install: false,
             rings: 6,
             chart_style: "sunburst".into(),
             watch_fs: true,
             ssh_history: Vec::new(),
             backup_folder: None,
             backup_remote: None,
-            skipped_version: None,
-            personalized_sponsors: true,
-            sponsor_measurement: true,
             folder_menu: false,
             cli_offered: false,
             cleanup_stripes: true,
@@ -125,6 +112,27 @@ impl Settings {
             if let Ok(s) = serde_json::to_string_pretty(self) {
                 let _ = std::fs::write(p, s);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fork_privacy_tests {
+    use super::Settings;
+
+    #[test]
+    fn legacy_network_flags_cannot_be_loaded_or_saved() {
+        let legacy = r#"{"auto_update":true,"auto_install":true,"personalized_sponsors":true,"sponsor_measurement":true,"skipped_version":"9.9.9","theme":"Hazelnut","language":"ru","rings":8,"watch_fs":false,"sound":true,"cleanup_stripes":false}"#;
+        let loaded: Settings = serde_json::from_str(legacy).unwrap();
+        assert_eq!(loaded.language, "ru");
+        assert_eq!(loaded.theme, "Hazelnut");
+        assert_eq!(loaded.rings, 8);
+        assert!(!loaded.watch_fs && loaded.sound && !loaded.cleanup_stripes);
+        let normalized = serde_json::to_value(&loaded).unwrap();
+        let fresh = serde_json::to_value(Settings::default()).unwrap();
+        for key in ["auto_update", "auto_install", "personalized_sponsors", "sponsor_measurement", "skipped_version"] {
+            assert!(normalized.get(key).is_none(), "legacy setting {key} survived");
+            assert!(fresh.get(key).is_none(), "default setting {key} survived");
         }
     }
 }

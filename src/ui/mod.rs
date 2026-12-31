@@ -15,6 +15,7 @@ pub mod dupes;
 pub mod cleanup;
 #[cfg(target_os = "macos")]
 pub mod macos;
-pub mod ads;
+#[cfg(any(target_os = "macos", test))]
+pub mod menu_labels;
 pub mod director;
 pub mod treemap;

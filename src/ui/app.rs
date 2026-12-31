@@ -10,7 +10,6 @@ use crate::scan::{self, Progress, SharedTree};
 use crate::settings::Settings;
 use crate::sound::{Sfx, Sounds};
 use crate::tree::{Kind, Source};
-use crate::update::Updater;
 use crate::watch::FsWatch;
 use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, Pos2, Rect};
 use std::collections::HashSet;
@@ -287,8 +286,6 @@ pub enum Modal {
     Error { title: String, message: String },
     /// ssh needs a key passphrase or a password.
     SshAuth { host: String, path: String, secret: String, retry: bool },
-    /// A newer version: what is new, update or restart now, or later.
-    Update { scroll: f32, content_h: f32 },
     /// Duplicates: confirm removing the selected copies, then follow it.
     DupesConfirm { ack: bool, permanent: bool },
     DupesRemoving { finished_at: Option<Instant> },
@@ -324,7 +321,6 @@ pub struct App {
     pub sessions: Vec<Session>,
     pub volumes: Vec<Volume>,
     pub volumes_at: Instant,
-    pub updater: Updater,
     pub modal: Option<Modal>,
     pub modal_opened: Instant,
     pub toasts: Toasts,
@@ -359,15 +355,6 @@ pub struct App {
     /// Home page scroll offset and measured content height.
     pub home_scroll: f32,
     pub home_content_h: f32,
-    /// Last time we asked GitHub for a new version.
-    pub update_checked: Instant,
-    /// Version the update window was last shown for: once per version and launch.
-    pub update_prompted: Option<String>,
-    /// "Update now" was chosen: restart as soon as the update is installed.
-    pub update_restart: bool,
-    pub sponsors: crate::sponsor::Sponsors,
-    /// Sponsor pictures on the GPU, by URL.
-    pub sponsor_art: std::collections::HashMap<String, super::ads::Art>,
     /// App icon as a texture, for the home header.
     pub logo: Option<egui::TextureHandle>,
     pub dock: DockState,
@@ -501,6 +488,11 @@ impl App {
         }
         let lang = crate::i18n::resolve(&std::env::var("SQUIRRELDISK_LANG").unwrap_or_else(|_| settings.language.clone()));
         crate::i18n::set_language(lang);
+        #[cfg(target_os = "macos")]
+        {
+            super::macos::localize_main_menu(lang);
+            super::macos::verify_menu_if_requested(lang);
+        }
         install_fonts(&cc.egui_ctx, lang, false);
         let theme = theme::by_name(&settings.theme);
         let (gl, gl_error) = match cc.gl.as_ref().map(|gl| SunburstGl::new(gl)) {
@@ -522,10 +514,6 @@ impl App {
         }
         let rclone = Arc::new(Mutex::new(RcloneState::Looking));
         refresh_rclone(&rclone, &cc.egui_ctx);
-        let updater = Updater::new();
-        if settings.auto_update && !scan::demo::enabled() {
-            updater.check(cc.egui_ctx.clone());
-        }
         // system hooks: keep the folder menu pointing at this copy of the
         // app, and set up the `squirreldisk` command once
         if !scan::demo::enabled() {
@@ -556,7 +544,6 @@ impl App {
             sessions: Vec::new(),
             volumes: disks::list(),
             volumes_at: Instant::now(),
-            updater,
             modal: None,
             modal_opened: Instant::now(),
             toasts: Toasts::default(),
@@ -582,11 +569,6 @@ impl App {
             settings_content_h: 640.0,
             home_scroll: 0.0,
             home_content_h: 0.0,
-            update_checked: Instant::now(),
-            update_prompted: None,
-            update_restart: false,
-            sponsors: crate::sponsor::Sponsors::start(settings.sponsor_measurement),
-            sponsor_art: Default::default(),
             logo: None,
             dock: DockState::default(),
             director: super::director::Director::from_env(),
@@ -609,41 +591,6 @@ impl App {
     fn publish_scans(&self) {
         let done = self.sessions.iter().filter(|s| s.was_done && s.progress.error.lock().unwrap().is_none() && s.source().is_local());
         self.scans.lock().unwrap().set(done.map(|s| (s.tree.clone(), s.watch.is_some())));
-    }
-
-    /// Feeds the local sponsor matcher with the startup disk fill level.
-    pub fn update_sponsor_disk(&self) {
-        let boot = self.volumes.iter().find(|v| v.is_boot).map(|v| v.used_frac());
-        let external = self.volumes.iter().any(|v| v.removable);
-        self.sponsors.set_disk(boot, external);
-    }
-
-    /// Draws the sponsor banner of `choice` and handles views and clicks.
-    pub fn sponsor_banner(&mut self, ui: &mut egui::Ui, rect: Rect, placement: &'static str, choice: crate::sponsor::Choice) {
-        let personalized = self.settings.personalized_sponsors;
-        let measure = self.settings.sponsor_measurement;
-        self.sponsors.record_view(&choice.ad, placement, measure);
-        let theme = self.theme.clone();
-        // the ad's picture closest to this banner's shape
-        let pictures = self.sponsors.pictures(&choice.ad);
-        for (url, pic) in &pictures {
-            if !self.sponsor_art.contains_key(url) {
-                let art = super::ads::Art::new(ui.ctx(), url, pic);
-                self.sponsor_art.insert(url.clone(), art);
-            }
-        }
-        let arts: Vec<&super::ads::Art> = pictures.iter().filter_map(|(u, _)| self.sponsor_art.get(u)).collect();
-        let art = super::ads::best(arts.iter().map(|a| a.size()), rect.size()).map(|i| arts[i]);
-        if let super::ads::BannerAction::Open = super::ads::banner(ui, rect, egui::Id::new(("sponsor", placement)), &choice, art, personalized, &theme) {
-            os_open(&self.sponsors.click_url(&choice.ad, placement, measure), false);
-        }
-    }
-
-    /// The sponsor to show, if any: without one there is no banner.
-    pub fn sponsor(&self) -> Option<crate::sponsor::Choice> {
-        let choice = self.sponsors.choose(self.settings.personalized_sponsors)?;
-        // shown once its picture is ready (or failed: then with its texts)
-        (!self.sponsors.pictures_loading(&choice.ad)).then_some(choice)
     }
 
     /// Mirrors scan progress in the Dock icon: the ring fills up and the acorn
@@ -702,6 +649,8 @@ impl App {
         self.settings.language = setting.to_string();
         let code = crate::i18n::resolve(setting);
         crate::i18n::set_language(code);
+        #[cfg(target_os = "macos")]
+        super::macos::localize_main_menu(code);
         install_fonts(ctx, code, false);
         self.settings.save();
     }
@@ -764,49 +713,6 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos.to_pos2()));
             }
         }
-    }
-
-    /// Keeps the app current: checks every 6 hours and, if allowed, downloads
-    /// new versions in the background so a restart is all that's needed.
-    fn auto_update(&mut self, ctx: &egui::Context) {
-        if scan::demo::enabled() {
-            return;
-        }
-        use crate::update::State;
-        let state = self.updater.state();
-        if self.settings.auto_update
-            && self.update_checked.elapsed() > Duration::from_secs(3600)
-            && matches!(state, State::Idle | State::UpToDate | State::Failed(_))
-        {
-            self.update_checked = Instant::now();
-            self.updater.check(ctx.clone());
-        }
-        if self.settings.auto_install {
-            if let State::Available(r) = &state {
-                if r.installable() {
-                    self.updater.install(r.clone(), ctx.clone());
-                }
-            }
-        }
-        self.offer_update(&state);
-    }
-
-    /// Opens the update window for a version that is installed and waits for
-    /// a restart, or that waits to be installed. Once per version, and never
-    /// over a scan or another window.
-    pub fn offer_update(&mut self, state: &crate::update::State) {
-        use crate::update::State;
-        let version = match state {
-            State::Ready(v) => v,
-            State::Available(r) if !self.settings.auto_install && r.installable() => &r.version,
-            _ => return,
-        };
-        let busy = self.modal.is_some() || self.ctx_menu.is_some() || self.drag.is_some() || self.director.is_some() || self.sessions.iter().any(|s| s.is_scanning());
-        if busy || self.update_prompted.as_ref() == Some(version) {
-            return;
-        }
-        self.update_prompted = Some(version.clone());
-        self.open_modal(Modal::Update { scroll: 0.0, content_h: 300.0 });
     }
 
     pub fn sfx(&mut self, s: Sfx) {
@@ -907,7 +813,6 @@ impl App {
         let mut sounds: Vec<Sfx> = Vec::new();
         let mut toasts: Vec<(String, Color32)> = Vec::new();
         let mut auth_needed: Option<(String, String)> = None;
-        let mut interest_jobs: Vec<SharedTree> = Vec::new();
         let watch_enabled = self.settings.watch_fs;
         for s in self.sessions.iter_mut() {
             // scan finished?
@@ -923,9 +828,6 @@ impl App {
                 } else {
                     // A finished scan speaks for itself: no toast, just the (optional) sound.
                     sounds.push(Sfx::Success);
-                    if s.source().is_local() {
-                        interest_jobs.push(s.tree.clone());
-                    }
                     if watch_enabled && s.source().is_local() {
                         let root = s.tree.read().unwrap().root_path.clone();
                         s.watch = FsWatch::new(std::path::Path::new(&root));
@@ -982,12 +884,6 @@ impl App {
         }
         for (t, c) in toasts {
             self.toasts.push(t, c);
-        }
-        if self.settings.personalized_sponsors {
-            for tree in interest_jobs {
-                // On-device only: folder names + sizes already in memory.
-                self.sponsors.learn_from_scan(tree);
-            }
         }
         if let Some((host, path)) = auth_needed {
             let retry = self.ssh_tried.contains(&host);
@@ -1073,9 +969,6 @@ impl eframe::App for App {
         self.last_frame = now;
         self.time += self.dt as f64;
         self.apply_theme(&ctx);
-        if self.time < 0.1 {
-            self.update_sponsor_disk();
-        }
         self.direct(&ctx);
         self.marks.clear();
         self.debug_hooks(&ctx);
@@ -1084,14 +977,12 @@ impl eframe::App for App {
         self.publish_scans();
         self.fonts_for_names(&ctx);
         self.update_dock(&ctx);
-        self.auto_update(&ctx);
         if let Some(snd) = self.sounds.as_mut() {
             snd.tick();
         }
         if self.volumes_at.elapsed() > Duration::from_secs(5) && self.screen == Screen::Home {
             self.volumes = disks::list();
             self.volumes_at = Instant::now();
-            self.update_sponsor_disk();
         }
 
         // dropped folders → scan

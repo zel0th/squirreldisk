@@ -2,7 +2,7 @@ name: Russian macOS build and verify
 
 on:
   push:
-    branches: [codex/ru-macos-2.7.0]
+    branches: [codex/ru-macos-2.7.0, codex/ru-macos-2.7.0-ru.2]
   workflow_dispatch:
 
 permissions:
@@ -39,6 +39,8 @@ jobs:
           assert all(collections.Counter(re.findall(r"\{\w+\}", k)) == collections.Counter(re.findall(r"\{\w+\}", v)) for k, v in ru.items())
           print(f"{len(keys)} literal keys, {len(ru)} translated entries, all placeholders preserved")
           PY
+      - name: Check privacy surface and legacy flags
+        run: python3 scripts/check-fork-privacy.py
       - name: Unit tests and release binary
         run: |
           test "$(uname -m)" = arm64
@@ -55,16 +57,37 @@ jobs:
           lipo -archs dist/SquirrelDisk.app/Contents/MacOS/SquirrelDisk | grep -Fx arm64
           BIN="$PWD/dist/SquirrelDisk.app/Contents/MacOS/SquirrelDisk"
           "$BIN" --version
-          dd if=/dev/zero of="$RUNNER_TEMP/sd-test/files/fixture.bin" bs=4096 count=4
+          "$BIN" --version | grep -Fx 'squirreldisk 2.7.0-ru.2'
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' dist/SquirrelDisk.app/Contents/Info.plist)" = 2.7.0
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' dist/SquirrelDisk.app/Contents/Info.plist)" = 2.7.2
+          dd if=/dev/zero of="$RUNNER_TEMP/sd-test/files/fixture.bin" bs=4096 count=16
           SQUIRRELDISK_CONFIG_DIR="$RUNNER_TEMP/sd-test/config" "$BIN" scan "$RUNNER_TEMP/sd-test/files" --fresh --json > dist/scan-fixture.json
           python3 - <<'PY'
           import json
           v=json.load(open("dist/scan-fixture.json"))
-          assert any(n["name"]=="fixture.bin" for n in v["children"]),v
+          assert v["files"] == 1 and v["size"] == 65536 and any(n["name"]=="fixture.bin" and n["size"]==65536 for n in v["children"]),v
           PY
           ditto -c -k --sequesterRsrc --keepParent dist/SquirrelDisk.app dist/SquirrelDisk-macOS-app.zip
           unzip -tq dist/SquirrelDisk-macOS-app.zip
           (cd dist && shasum -a 256 SquirrelDisk-macOS-app.zip > SHA256SUMS)
+      - name: Verify actual native AppKit menu across language switches
+        run: |
+          # The dedicated demo diagnostic exits before real disk enumeration.
+          python3 - <<'PY'
+          import pathlib, subprocess, os
+          env = dict(os.environ)
+          root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "sd-menu"
+          root.mkdir(exist_ok=True)
+          report = pathlib.Path("dist/native-menu-report.txt").resolve()
+          env.update(MARKETING_DEMO="1", SQD_NATIVE_MENU_REPORT=str(report), SQUIRRELDISK_LANG="ru", SQUIRRELDISK_CONFIG_DIR=str(root))
+          b = str(pathlib.Path("dist/SquirrelDisk.app/Contents/MacOS/SquirrelDisk").resolve())
+          subprocess.run([b], env=env, check=True, timeout=45)
+          lines = report.read_text().splitlines()
+          assert [x.split(":",1)[0] for x in lines] == ["ru", "en", "ru", "fr", "ru"], lines
+          assert all("111111" in x for x in lines), lines
+          assert "О программе SquirrelDisk" in lines[0] and "Quit SquirrelDisk" in lines[1] and "Quitter SquirrelDisk" in lines[3], lines
+          print(report.read_text())
+          PY
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: squirreldisk-russian-arm64
@@ -72,4 +95,5 @@ jobs:
             dist/SquirrelDisk-macOS-app.zip
             dist/SHA256SUMS
             dist/scan-fixture.json
+            dist/native-menu-report.txt
           if-no-files-found: error

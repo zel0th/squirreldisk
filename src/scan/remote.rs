@@ -11,8 +11,17 @@ use std::time::{Duration, Instant};
 
 pub const AGENT_DIR: &str = "~/.cache/squirreldisk";
 
+/// The fork revision changes the GUI only; keep the compatible upstream
+/// agent cache path and official download version (not a nonexistent fork tag).
+fn compatible_agent_version(version: &str) -> &str {
+    match version.split_once("-ru.") {
+        Some((base, rev)) if !base.is_empty() && !rev.is_empty() && rev.bytes().all(|b| b.is_ascii_digit()) => base,
+        _ => version,
+    }
+}
+
 pub fn agent_path() -> String {
-    format!("{AGENT_DIR}/agent-{}", env!("CARGO_PKG_VERSION"))
+    format!("{AGENT_DIR}/agent-{}", compatible_agent_version(env!("CARGO_PKG_VERSION")))
 }
 
 /// Quotes a string for a POSIX shell.
@@ -147,7 +156,7 @@ pub(crate) fn prepare_ssh(host: &str, progress: &Progress) -> Result<Method, Str
             let url = format!(
                 "https://github.com/{}/releases/download/v{}/squirreldisk-agent-{}",
                 crate::GITHUB_REPO,
-                env!("CARGO_PKG_VERSION"),
+                compatible_agent_version(env!("CARGO_PKG_VERSION")),
                 target
             );
             let script = format!(
@@ -488,6 +497,14 @@ pub fn ssh_config_hosts() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fork_gui_revision_preserves_compatible_agent() {
+        assert_eq!(compatible_agent_version("2.7.0-ru.2"), "2.7.0");
+        assert_eq!(compatible_agent_version("2.7.0-beta.1"), "2.7.0-beta.1");
+        assert_eq!(compatible_agent_version("2.7.0"), "2.7.0");
+    }
+
 
     #[test]
     fn quoting() {

@@ -5,6 +5,12 @@ set -euo pipefail
 BIN="${1:-target/release/squirreldisk}"
 OUT="${2:-target/bundle}"
 VERSION="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+# Finder's version fields must be numeric even for a fork pre-release.
+SHORT_VERSION="${VERSION%%-*}"
+BUILD_VERSION="$SHORT_VERSION"
+if [[ "$VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)-ru\.([0-9]+)$ ]]; then
+  BUILD_VERSION="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[4]}"
+fi
 APP="$OUT/SquirrelDisk.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -18,8 +24,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>SquirrelDisk</string>
   <key>CFBundleDisplayName</key><string>SquirrelDisk</string>
   <key>CFBundleIdentifier</key><string>com.squirreldisk.app</string>
-  <key>CFBundleVersion</key><string>$VERSION</string>
-  <key>CFBundleShortVersionString</key><string>$VERSION</string>
+  <key>CFBundleVersion</key><string>$BUILD_VERSION</string>
+  <key>CFBundleShortVersionString</key><string>$SHORT_VERSION</string>
   <key>CFBundleExecutable</key><string>SquirrelDisk</string>
   <key>CFBundleIconFile</key><string>SquirrelDisk</string>
   <key>CFBundlePackageType</key><string>APPL</string>

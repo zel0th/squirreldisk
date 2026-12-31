@@ -28,15 +28,11 @@ mod icon;
 #[cfg(feature = "gui")]
 mod sound;
 #[cfg(feature = "gui")]
-mod sponsor;
-#[cfg(feature = "gui")]
 mod ui;
-#[cfg(feature = "gui")]
-mod update;
 #[cfg(feature = "gui")]
 mod watch;
 
-/// GitHub repository used for releases, self-update and agent downloads.
+/// Upstream GitHub repository used only for compatible remote-agent downloads.
 pub const GITHUB_REPO: &str = "adileo/squirreldisk";
 
 fn main() {
@@ -95,7 +91,7 @@ fn main() {
 /// before .EXE). The .exe is a GUI program, which terminals neither wait for
 /// nor show the output of; this console build runs it with the terminal's
 /// handles instead, waiting for it only for command-line work. All the logic
-/// stays in the .exe, which the updater keeps current.
+/// stays in the .exe, managed by the package installer.
 #[cfg(windows)]
 fn console_shim(args: &[String]) -> Option<i32> {
     use std::process::{Command, Stdio};
