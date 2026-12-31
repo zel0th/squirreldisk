@@ -10,13 +10,22 @@ permissions:
 
 jobs:
   verify:
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: always
       CARGO_BUILD_JOBS: "2"
     steps:
-      - uses: actions/checkout@v5
+      - name: Verify hosted Apple Silicon
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - name: Check Russian dictionary coverage
         run: |
@@ -56,7 +65,7 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent dist/SquirrelDisk.app dist/SquirrelDisk-macOS-app.zip
           unzip -tq dist/SquirrelDisk-macOS-app.zip
           (cd dist && shasum -a 256 SquirrelDisk-macOS-app.zip > SHA256SUMS)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: squirreldisk-russian-arm64
           path: |
