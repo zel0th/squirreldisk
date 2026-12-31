@@ -174,6 +174,10 @@ impl AccountForm {
         f
     }
 
+    pub(super) fn qa_values_retained(&self)->bool {
+        self.name=="fake-long-account-".repeat(9)&&!self.values.is_empty()&&self.values.iter().all(|v|v==&"synthetic-very-long-value-".repeat(12))
+    }
+
     /// Straight to the form of one provider (debug screenshots).
     pub fn with_provider(kind: &str, existing: &[Remote]) -> Self {
         let mut f = Self::new(String::new());

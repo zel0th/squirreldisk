@@ -192,6 +192,10 @@ impl DupesUi {
         d
     }
 
+    pub(super) fn qa_values_retained(&self)->bool {
+        self.search=="synthetic-long-search-".repeat(14)&&self.rule_draft.as_deref()==Some("synthetic-long-edit-".repeat(20).as_str())
+    }
+
     fn is_mock(&self) -> bool {
         matches!(self.run, Run::Mock(_))
     }
@@ -1609,12 +1613,14 @@ fn dupes_rules(ui: &mut Ui, r: Rect, d: &mut DupesUi, theme: &Theme) -> f32 {
             d.draft_focus = false;
         }
         let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if resp.lost_focus() {
-            if enter && !draft.trim().is_empty() {
+        let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if enter && resp.lost_focus() {
+            if !draft.trim().is_empty() {
                 d.rules.push(Rule { pattern: draft.trim().to_string(), on: true });
                 d.reapply();
             }
-        } else {
+        } else if !(escape && (resp.has_focus() || resp.lost_focus())) {
+            // A resize or focus change must not silently discard typed text.
             d.rule_draft = Some(draft);
         }
     } else {

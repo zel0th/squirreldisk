@@ -95,8 +95,9 @@ fn setting_row(ui: &Ui, key: &str, x: f32, y: f32, w: f32, control_w: f32, contr
     let ty = top + title.size().y + 4.0;
     let text_rect = Rect::from_min_size(Pos2::new(x, top), Vec2::new(room, th));
     let ctl = Rect::from_min_size(Pos2::new(x+w-cw, if stacked { y+th+6.0 } else { y+(h-control_h)/2.0 }), Vec2::new(cw,control_h));
-    p.galley(Pos2::new(x, top), title, theme.text);
-    p.galley(Pos2::new(x, ty), desc, theme.text_dim);
+    let ink=p.with_clip_rect(text_rect.intersect(p.clip_rect()));
+    ink.galley(Pos2::new(x, top), title, theme.text);
+    ink.galley(Pos2::new(x, ty), desc, theme.text_dim);
     if form_qa_enabled() {
         mark(format!("setting:{key}:text"), text_rect);
         if cw > 0.0 { mark(format!("setting:{key}:control"), ctl); }
@@ -141,22 +142,27 @@ impl App {
         let mut q=self.form_qa.take().expect("QA state");
         let ctx=ui.ctx().clone();
         let modes=["settings","ssh","ssh-auth","cloud-list","cloud-provider","cloud-form","duplicates","dupes-confirm","cleanup"];
-        let sizes=[(860.0,560.0),(980.0,620.0),(1180.0,760.0)];
+        // Descending dimensions keep the same live form and its edit state
+        // across both resize operations, rather than recreating it.
+        let sizes=[(1180.0,760.0),(980.0,620.0),(860.0,560.0)];
         let languages=["ru","en"];
-        let combo=q.index/modes.len();
-        if combo>=sizes.len()*languages.len(){
+        let combo=q.index/(sizes.len()*modes.len());
+        if combo>=languages.len(){
             let out=std::fs::write(&q.report,&q.text).is_ok();
             std::process::exit(if q.ok&&out{0}else{1});
         }
-        let lang=languages[combo/sizes.len()];
-        let size=sizes[combo%sizes.len()];
-        let mode=modes[q.index%modes.len()];
-        let actual=ctx.content_rect().size();
+        let lang=languages[combo];
+        let size=sizes[q.index%sizes.len()];
+        let mode=modes[(q.index/sizes.len())%modes.len()];
+        let first_size=q.index%sizes.len()==0;
+        let layout=ctx.content_rect().size();
+        let actual=ctx.input(|i|i.viewport().inner_rect.map(|r|r.size())).unwrap_or(layout);
         let reached=(actual.x-size.0).abs()<=8.0&&(actual.y-size.1).abs()<=8.0;
         if q.phase==0 {
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(size.0,size.1)));
             q.started=Instant::now();q.phase=1;q.frames=0;
         } else if q.phase==1 && reached {
+            if first_size {
             crate::i18n::set_language(lang);
             super::app::install_fonts(&ctx,lang,false);
             self.settings.language=lang.into();self.settings.sound=false;
@@ -186,6 +192,7 @@ impl App {
                 _=>unreachable!(),
             }
             self.modal_opened=Instant::now()-std::time::Duration::from_secs(1);
+            }
             q.phase=2;q.frames=0;
         } else if q.phase==1 && q.started.elapsed()>std::time::Duration::from_secs(8) {
             q.ok=false;
@@ -251,9 +258,18 @@ impl App {
                     "cleanup"=>inside(screen,rect("cleanup-title"))&&inside(screen,rect("cleanup-again"))&&inside(screen,rect("cleanup-change"))&&separated(rect("cleanup-title"),rect("cleanup-again"))&&separated(rect("cleanup-title"),rect("cleanup-change")),
                     _=>false,
                 };
-                let pass=reached&&fields_ok&&detail;
+                let long="synthetic-long-value-".repeat(14);
+                let retained=match &self.modal{
+                    Some(Modal::Ssh {host,path})=>host==&long&&path==&format!("/{long}"),
+                    Some(Modal::SshAuth {secret,..})=>secret==&long,
+                    Some(Modal::Rclone {path,..})=>path==&format!("fake:{long}"),
+                    Some(Modal::CloudAccount(f)) if mode=="cloud-form"=>f.qa_values_retained(),
+                    _ if mode=="duplicates"=>self.dupes.as_ref().is_some_and(|d|d.qa_values_retained()),
+                    _=>true,
+                };
+                let pass=reached&&fields_ok&&detail&&retained;
                 q.ok&=pass;
-                q.text.push_str(&format!("{lang} {}x{} actual={}x{} {mode} resize={reached} fields={fields} field_bounds={fields_ok} separated={detail} pass={pass}\n",size.0,size.1,actual.x,actual.y));
+                q.text.push_str(&format!("{lang} {}x{} actual={}x{} layout={}x{} {mode} resize={reached} fields={fields} field_bounds={fields_ok} separated={detail} retained={retained} pass={pass}\n",size.0,size.1,actual.x,actual.y,layout.x,layout.y));
                 q.index+=1;q.phase=0;
             }
         }

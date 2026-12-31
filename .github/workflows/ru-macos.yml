@@ -161,7 +161,7 @@ jobs:
           print(content,flush=True)
           lines=content.splitlines()
           assert result.returncode==0,result.returncode
-          assert len(lines)==54 and all("resize=true" in x and "field_bounds=true" in x and "separated=true" in x and "pass=true" in x for x in lines),lines
+          assert len(lines)==54 and all("resize=true" in x and "field_bounds=true" in x and "separated=true" in x and "retained=true" in x and "pass=true" in x for x in lines),lines
           PY4
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
