@@ -115,11 +115,13 @@ impl App {
                     let cancel = rect("del-cancel");
                     let inside = |outer: Rect, inner: Rect| inner.is_positive() && outer.contains(inner.min) && outer.contains(inner.max);
                     let warning = rect("delete-warning");
-                    let before = inside(card, body) && inside(card, ack) && inside(ack, ack_text) && inside(card, go) && inside(go, go_text)
-                        && inside(card, cancel) && body.bottom() <= ack.top() && ack.bottom() <= go.top() && cancel.right() < go.left()
-                        && (selected != 1 || (inside(card, warning) && body.bottom() <= warning.top() && warning.bottom() <= ack.top()))
-                        && (0..4).all(|k| self.marks.contains_key(&format!("mode-{k}-fits")))
-                        && !self.marks.contains_key("del-go-enabled");
+                    let labels = inside(ack, ack_text) && inside(go, go_text);
+                    let footer = inside(card, body) && inside(card, ack) && inside(card, go) && inside(card, cancel)
+                        && body.bottom() <= ack.top() && ack.bottom() <= go.top() && cancel.right() < go.left();
+                    let warning_fits = selected != 1 || (inside(card, warning) && body.bottom() <= warning.top() && warning.bottom() <= ack.top());
+                    let modes_fit = (0..4).all(|k| self.marks.contains_key(&format!("mode-{k}-fits")));
+                    let ack_required = !self.marks.contains_key("del-go-enabled");
+                    let before = labels && footer && warning_fits && modes_fit && ack_required;
                     // Click inside the actual label, not the checkbox glyph.
                     let point = ack_text.center();
                     for pressed in [true, false] {
@@ -133,8 +135,50 @@ impl App {
                     let expected_enabled = selected < 2; // backup destinations intentionally empty
                     let pass = before && toggled && enabled == expected_enabled;
                     success &= pass;
-                    text.push_str(&format!("{language} {width}x{height} mode={selected} in_bounds={before} label_click={toggled} action_enabled={enabled} pass={pass}\n"));
+                    text.push_str(&format!("{language} {width}x{height} mode={selected} in_bounds={before} labels={labels} footer={footer} warning={warning_fits} modes={modes_fit} ack_required={ack_required} label_click={toggled} action_enabled={enabled} pass={pass}\n"));
                 }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        for language in ["ru", "en"] {
+            crate::i18n::set_language(language);
+            for (width, height) in [(860.0, 560.0), (1180.0, 760.0)] {
+                self.open_modal(Modal::FullDiskAccess { target: Target::Folder("/SquirrelDisk-fda-fixture".into()), checked: None });
+                self.modal_opened = Instant::now() - std::time::Duration::from_secs(1);
+                let ctx = egui::Context::default();
+                super::app::install_fonts(&ctx, language, false);
+                let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, height))), ..Default::default() };
+                for _ in 0..3 {
+                    self.marks.clear();
+                    let _ = ctx.run_ui(input(), |ui| self.modal_ui(ui.ctx()));
+                }
+                let rect = |k: &str| self.marks.get(k).copied().unwrap_or(Rect::NOTHING);
+                let inside = |outer: Rect, inner: Rect| inner.is_positive() && outer.contains(inner.min) && outer.contains(inner.max);
+                let card = rect("fda-card");
+                let body = rect("fda-body");
+                let open = rect("fda-open");
+                let skip = rect("fda-skip");
+                let title = rect("fda-title");
+                let close = rect("modal-close");
+                let header = inside(card, title) && title.right() < close.left();
+                let buttons = inside(card, body) && inside(card, open) && inside(card, skip) && !open.intersects(skip)
+                    && inside(open, rect("fda-open-text")) && inside(skip, rect("fda-skip-text"))
+                    && body.bottom() <= open.top() && body.bottom() <= skip.top();
+                let text_fits = ["fda-intro", "fda-step-0", "fda-step-1", "fda-step-2", "fda-note"].iter().all(|k| inside(body, rect(k)));
+                let geometry = header && buttons && text_fits;
+                // Do not click System Settings, probe protected directories,
+                // or claim a real grant. The skip action starts only fake data.
+                let point = skip.center();
+                for pressed in [true, false] {
+                    let mut raw = input();
+                    raw.events = vec![egui::Event::PointerMoved(point), egui::Event::PointerButton { pos: point, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }];
+                    self.marks.clear();
+                    let _ = ctx.run_ui(raw, |ui| self.modal_ui(ui.ctx()));
+                }
+                let skipped = self.modal.is_none() && self.sessions.iter().any(|s| matches!(&s.target, Target::Folder(p) if p == std::path::Path::new("/SquirrelDisk-fda-fixture")));
+                let pass = geometry && skipped;
+                success &= pass;
+                text.push_str(&format!("FDA {language} {width}x{height} in_bounds={geometry} header={header} buttons={buttons} text={text_fits} demo_skip={skipped} pass={pass}\n"));
             }
         }
         success &= std::fs::write(report, text).is_ok();
@@ -242,37 +286,70 @@ impl App {
         }
         if checked.is_some() { ctx.request_repaint_after(std::time::Duration::from_secs(3)); }
         let (mut open, mut skip, mut close) = (false, false, false);
-        let bd = modal_frame(ctx, self.modal_opened, Vec2::new(580.0, 430.0), &theme, |ui, card| {
-            title(ui, card, tr("Check SquirrelDisk disk access"), None, &theme);
+        let bd = modal_frame(ctx, self.modal_opened, Vec2::new(620.0, 500.0), &theme, |ui, card| {
+            let t = tr("Check SquirrelDisk disk access");
+            title(ui, card, t, None, &theme);
+            mark("fda-card", card);
+            let title_g = ui.painter().layout_no_wrap(t.to_string(), display(19.0), theme.text);
+            mark("fda-title", Rect::from_min_size(card.left_top() + Vec2::new(28.0, 26.0), title_g.size()));
             close = close_button(ui, card, &theme);
             let x0 = card.left() + 28.0;
             let w = card.width() - 56.0;
-            let mut y = card.top() + 70.0;
-            let intro = tr("macOS denied access to protected folders in this process. If access is already enabled, quit and reopen SquirrelDisk. You can also scan accessible folders now.");
-            y += wrapped(ui, Pos2::new(x0, y), w, intro, font(13.0), theme.text_dim) + 20.0;
-            let steps = [
-                tr("Click Open System Settings below."),
-                tr("In the Full Disk Access list, turn on SquirrelDisk. If it isn't there, click + and choose it from Applications."),
-                tr("If macOS asks, choose Quit & Reopen, then start the scan again."),
-            ];
-            for (k, step) in steps.iter().enumerate() {
-                let c = Pos2::new(x0 + 11.0, y + 10.0);
-                ui.painter().circle_filled(c, 11.0, theme.accent);
-                ui.painter().text(c, Align2::CENTER_CENTER, (k + 1).to_string(), bold(12.0), Color32::WHITE);
-                y += wrapped(ui, Pos2::new(x0 + 34.0, y + 1.0), w - 34.0, step, font(13.0), theme.text).max(22.0) + 14.0;
-            }
-            let note = tr("Inaccessible folders are skipped. This reminder is shown at most once per launch.");
-            wrapped(ui, Pos2::new(x0, y + 4.0), w, note, font(12.0), theme.text_faint);
-            let p = ui.painter();
-            let label_w = |s: &str| p.layout_no_wrap(s.to_string(), bold(13.0), theme.text).size().x + 52.0;
-            let ow = label_w(tr("Open System Settings")).clamp(170.0, w * 0.6);
-            let sw = label_w(tr("Scan without it")).clamp(130.0, w - ow - 12.0);
+            let open_label = tr("Open System Settings");
+            let skip_label = tr("Scan without it");
+            let ow = (ui.painter().layout_no_wrap(open_label.to_string(), bold(13.0), theme.text).size().x + 54.0).max(170.0).min(w);
+            let sw = (ui.painter().layout_no_wrap(skip_label.to_string(), bold(13.0), theme.text).size().x + 32.0).max(130.0).min(w);
+            let stacked = ow + sw + 12.0 > w;
             let b = Rect::from_min_size(Pos2::new(card.right() - 28.0 - ow, card.bottom() - 60.0), Vec2::new(ow, 36.0));
-            open = widgets::button(ui, b, Id::new("fda-open"), tr("Open System Settings"), Some(Icon::Gear), BtnStyle::Primary, &theme).clicked();
-            let s = Rect::from_min_size(Pos2::new(b.left() - 12.0 - sw, card.bottom() - 60.0), Vec2::new(sw, 36.0));
-            skip = widgets::button(ui, s, Id::new("fda-skip"), tr("Scan without it"), None, BtnStyle::Ghost, &theme).clicked();
+            let s = if stacked {
+                Rect::from_min_size(Pos2::new(card.right() - 28.0 - sw, b.top() - 44.0), Vec2::new(sw, 36.0))
+            } else {
+                Rect::from_min_size(Pos2::new(b.left() - 12.0 - sw, b.top()), Vec2::new(sw, 36.0))
+            };
+            let body = Rect::from_min_max(Pos2::new(x0, card.top() + 70.0), Pos2::new(x0 + w, s.top().min(b.top()) - 12.0));
+            mark("fda-body", body);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+                ui.set_clip_rect(body.intersect(ui.clip_rect()));
+                egui::ScrollArea::vertical().id_salt("fda-details").max_height(body.height()).auto_shrink([false, false]).show(ui, |ui| {
+                    let w = ui.available_width().min(body.width() - 12.0);
+                    let x0 = ui.cursor().min.x;
+                    let start_y = ui.cursor().min.y;
+                    let mut y = start_y;
+                    let measured = |ui: &Ui, key: &str, pos: Pos2, width: f32, text: &str, font: egui::FontId, color: Color32| {
+                        let g = ui.painter().layout(text.to_string(), font, color, width);
+                        let size = g.size();
+                        mark(key, Rect::from_min_size(pos, size));
+                        ui.painter().galley(pos, g, color);
+                        size.y
+                    };
+                    let intro = tr("macOS denied access to protected folders in this process. If access is already enabled, quit and reopen SquirrelDisk. You can also scan accessible folders now.");
+                    y += measured(ui, "fda-intro", Pos2::new(x0, y), w, intro, font(13.0), theme.text_dim) + 20.0;
+                    let steps = [
+                        tr("Click Open System Settings below."),
+                        tr("In the Full Disk Access list, turn on SquirrelDisk. If it isn't there, click + and choose it from Applications."),
+                        tr("If macOS asks, choose Quit & Reopen, then start the scan again."),
+                    ];
+                    for (k, step) in steps.iter().enumerate() {
+                        let c = Pos2::new(x0 + 11.0, y + 10.0);
+                        ui.painter().circle_filled(c, 11.0, theme.accent);
+                        ui.painter().text(c, Align2::CENTER_CENTER, (k + 1).to_string(), bold(12.0), Color32::WHITE);
+                        y += measured(ui, &format!("fda-step-{k}"), Pos2::new(x0 + 34.0, y + 1.0), w - 34.0, step, font(13.0), theme.text).max(22.0) + 14.0;
+                    }
+                    let note = tr("Inaccessible folders are skipped. This reminder is shown at most once per launch.");
+                    y += measured(ui, "fda-note", Pos2::new(x0, y + 4.0), w, note, font(12.0), theme.text_faint) + 8.0;
+                    ui.advance_cursor_after_rect(Rect::from_min_max(Pos2::new(x0, start_y), Pos2::new(x0 + w, y)));
+                });
+            });
+            mark("fda-open", b);
+            mark("fda-skip", s);
+            let og = ui.painter().layout_no_wrap(open_label.to_string(), bold(13.0), theme.text);
+            let sg = ui.painter().layout_no_wrap(skip_label.to_string(), bold(13.0), theme.text);
+            mark("fda-open-text", Rect::from_center_size(b.center() + Vec2::new(11.0, 0.0), og.size()));
+            mark("fda-skip-text", Rect::from_center_size(s.center(), sg.size()));
+            open = widgets::button(ui, b, Id::new("fda-open"), open_label, Some(Icon::Gear), BtnStyle::Primary, &theme).clicked();
+            skip = widgets::button(ui, s, Id::new("fda-skip"), skip_label, None, BtnStyle::Ghost, &theme).clicked();
         });
-        if open {
+        if open && !crate::scan::demo::enabled() {
             super::macos::open_full_disk_access_settings();
             checked = Some(Instant::now());
         }

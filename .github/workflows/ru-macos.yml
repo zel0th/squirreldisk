@@ -88,7 +88,7 @@ jobs:
           assert "О программе SquirrelDisk" in lines[0] and "Quit SquirrelDisk" in lines[1] and "Quitter SquirrelDisk" in lines[3], lines
           print(report.read_text())
           PY
-      - name: Verify cleanup confirmation at minimum and standard dimensions
+      - name: Verify cleanup and permission dialogs at minimum and standard dimensions
         run: |
           python3 - <<'PY2'
           import os, pathlib, subprocess
@@ -97,11 +97,56 @@ jobs:
           report = pathlib.Path("dist/delete-dialog-report.txt").resolve()
           env = dict(os.environ, MARKETING_DEMO="1", SQD_NATIVE_DIALOG_REPORT=str(report), SQUIRRELDISK_CONFIG_DIR=str(root))
           b = str(pathlib.Path("dist/SquirrelDisk.app/Contents/MacOS/SquirrelDisk").resolve())
-          subprocess.run([b], env=env, check=True, timeout=90)
-          lines = report.read_text().splitlines()
-          assert len(lines) == 16 and all("pass=true" in line for line in lines), lines
-          print(report.read_text())
+          result = subprocess.run([b], env=env, check=False, timeout=90)
+          content = report.read_text() if report.exists() else "(no report)"
+          print(content, flush=True)
+          lines = content.splitlines()
+          assert result.returncode == 0, result.returncode
+          assert len(lines) == 20 and all("pass=true" in line for line in lines), lines
+          assert sum(x.startswith("FDA ") for x in lines) == 4, lines
           PY2
+      - name: Verify partial scan with a disposable POSIX-permission fixture
+        run: |
+          python3 - <<'PY3'
+          import os, pathlib, subprocess, json, tempfile
+          b = str(pathlib.Path("dist/SquirrelDisk.app/Contents/MacOS/SquirrelDisk").resolve())
+          root = pathlib.Path(tempfile.mkdtemp(prefix="sqd-denied-", dir=os.environ["RUNNER_TEMP"]))
+          folder = root / "files"
+          denied = folder / "denied"
+          denied.mkdir(parents=True)
+          (folder/"visible.bin").write_bytes(bytes(65536))
+          (denied/"unreadable.bin").write_bytes(bytes(65536))
+          config = root / "config"
+          config.mkdir()
+          # This is a POSIX EACCES fixture, not a TCC/FDA grant or an owner path.
+          denied.chmod(0)
+          results = {}
+          try:
+              try:
+                  with os.scandir(denied) as contents:
+                      list(contents)
+              except PermissionError:
+                  pass
+              else:
+                  raise AssertionError("test process can read permission-restricted disposable directory")
+              for mode in ("bulk", "std"):
+                  env = dict(os.environ, SQUIRRELDISK_CONFIG_DIR=str(config))
+                  env.pop("SQD_NO_BULK", None)
+                  if mode == "std":
+                      env["SQD_NO_BULK"] = "1"
+                  raw = subprocess.check_output([b, "scan", str(folder), "--fresh", "--json"], env=env, timeout=60)
+                  v = json.loads(raw)
+                  kids = {n["name"]: n for n in v["children"]}
+                  assert v["files"] == 1, v
+                  assert kids["visible.bin"]["size"] == 65536 and kids["visible.bin"]["files"] == 1, v
+                  assert kids["denied"]["denied"] is True and kids["denied"]["files"] == 0, v
+                  assert not kids["denied"].get("children") and not v.get("denied", False), v
+                  results[mode] = {"visible_files":v["files"], "visible_bytes":kids["visible.bin"]["size"], "denied_directory": True, "denied_files_counted":kids["denied"]["files"]}
+          finally:
+              denied.chmod(0o700)
+          pathlib.Path("dist/partial-scan-report.json").write_text(json.dumps(results, indent=2) + "\n")
+          print(json.dumps(results))
+          PY3
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: squirreldisk-russian-arm64
@@ -111,4 +156,5 @@ jobs:
             dist/scan-fixture.json
             dist/native-menu-report.txt
             dist/delete-dialog-report.txt
+            dist/partial-scan-report.json
           if-no-files-found: error
