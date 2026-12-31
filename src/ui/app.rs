@@ -645,7 +645,7 @@ impl App {
 
     /// Registers a clickable rect (only needed by the demo director).
     pub fn mark(&mut self, name: impl Into<String>, rect: Rect) {
-        if self.director.is_some() || (scan::demo::enabled() && std::env::var_os("SQD_NATIVE_DIALOG_REPORT").is_some()) {
+        if self.director.is_some() {
             self.marks.insert(name.into(), rect);
         }
     }

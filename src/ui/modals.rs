@@ -23,6 +23,10 @@ pub(super) fn mark(name: impl Into<String>, rect: Rect) {
     MARKS.with(|m| m.borrow_mut().push((name.into(), rect)));
 }
 
+fn dialog_qa_enabled() -> bool {
+    crate::scan::demo::enabled() && std::env::var_os("SQD_NATIVE_DIALOG_REPORT").is_some()
+}
+
 /// Draws backdrop + card; returns whether the backdrop was clicked.
 pub(super) fn modal_frame(ctx: &egui::Context, opened: Instant, size: Vec2, theme: &Theme, add: impl FnOnce(&mut Ui, Rect)) -> bool {
     let screen = ctx.content_rect();
@@ -208,8 +212,9 @@ impl App {
         if self.modal.is_none() {
             self.modal = keep;
         }
+        let qa = dialog_qa_enabled();
         for (name, rect) in MARKS.with(|m| std::mem::take(&mut *m.borrow_mut())) {
-            self.mark(name, rect);
+            if qa { self.marks.insert(name, rect); } else { self.mark(name, rect); }
         }
     }
 
@@ -286,12 +291,15 @@ impl App {
         }
         if checked.is_some() { ctx.request_repaint_after(std::time::Duration::from_secs(3)); }
         let (mut open, mut skip, mut close) = (false, false, false);
+        let qa = dialog_qa_enabled();
         let bd = modal_frame(ctx, self.modal_opened, Vec2::new(620.0, 500.0), &theme, |ui, card| {
             let t = tr("Check SquirrelDisk disk access");
             title(ui, card, t, None, &theme);
-            mark("fda-card", card);
-            let title_g = ui.painter().layout_no_wrap(t.to_string(), display(19.0), theme.text);
-            mark("fda-title", Rect::from_min_size(card.left_top() + Vec2::new(28.0, 26.0), title_g.size()));
+            if qa {
+                mark("fda-card", card);
+                let title_g = ui.painter().layout_no_wrap(t.to_string(), display(19.0), theme.text);
+                mark("fda-title", Rect::from_min_size(card.left_top() + Vec2::new(28.0, 26.0), title_g.size()));
+            }
             close = close_button(ui, card, &theme);
             let x0 = card.left() + 28.0;
             let w = card.width() - 56.0;
@@ -307,7 +315,7 @@ impl App {
                 Rect::from_min_size(Pos2::new(b.left() - 12.0 - sw, b.top()), Vec2::new(sw, 36.0))
             };
             let body = Rect::from_min_max(Pos2::new(x0, card.top() + 70.0), Pos2::new(x0 + w, s.top().min(b.top()) - 12.0));
-            mark("fda-body", body);
+            if qa { mark("fda-body", body); }
             ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
                 ui.set_clip_rect(body.intersect(ui.clip_rect()));
                 egui::ScrollArea::vertical().id_salt("fda-details").max_height(body.height()).auto_shrink([false, false]).show(ui, |ui| {
@@ -318,7 +326,7 @@ impl App {
                     let measured = |ui: &Ui, key: &str, pos: Pos2, width: f32, text: &str, font: egui::FontId, color: Color32| {
                         let g = ui.painter().layout(text.to_string(), font, color, width);
                         let size = g.size();
-                        mark(key, Rect::from_min_size(pos, size));
+                        if qa { mark(key, Rect::from_min_size(pos, size)); }
                         ui.painter().galley(pos, g, color);
                         size.y
                     };
@@ -340,12 +348,14 @@ impl App {
                     ui.advance_cursor_after_rect(Rect::from_min_max(Pos2::new(x0, start_y), Pos2::new(x0 + w, y)));
                 });
             });
-            mark("fda-open", b);
-            mark("fda-skip", s);
-            let og = ui.painter().layout_no_wrap(open_label.to_string(), bold(13.0), theme.text);
-            let sg = ui.painter().layout_no_wrap(skip_label.to_string(), bold(13.0), theme.text);
-            mark("fda-open-text", Rect::from_center_size(b.center() + Vec2::new(11.0, 0.0), og.size()));
-            mark("fda-skip-text", Rect::from_center_size(s.center(), sg.size()));
+            if qa {
+                mark("fda-open", b);
+                mark("fda-skip", s);
+                let og = ui.painter().layout_no_wrap(open_label.to_string(), bold(13.0), theme.text);
+                let sg = ui.painter().layout_no_wrap(skip_label.to_string(), bold(13.0), theme.text);
+                mark("fda-open-text", Rect::from_center_size(b.center() + Vec2::new(11.0, 0.0), og.size()));
+                mark("fda-skip-text", Rect::from_center_size(s.center(), sg.size()));
+            }
             open = widgets::button(ui, b, Id::new("fda-open"), open_label, Some(Icon::Gear), BtnStyle::Primary, &theme).clicked();
             skip = widgets::button(ui, s, Id::new("fda-skip"), skip_label, None, BtnStyle::Ghost, &theme).clicked();
         });
@@ -779,6 +789,7 @@ impl App {
         let mut close = false;
         let mut confirm = false;
         let mut browse = false;
+        let qa = dialog_qa_enabled();
         // The footer remains visible at the minimum window size; the details
         // scroll rather than sharing fixed coordinates with the action buttons.
         let bd = modal_frame(ctx, self.modal_opened, Vec2::new(720.0, 760.0), &theme, |ui, card| {
@@ -800,8 +811,7 @@ impl App {
             // effect next frame, so unrendered controls cannot be activated.
             let selected = mode;
             let show_secure = selected == 1 && local;
-            mark("delete-card", card);
-            mark("delete-body", body);
+            if qa { mark("delete-card", card); mark("delete-body", body); }
             ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
                 ui.set_clip_rect(body.intersect(ui.clip_rect()));
                 egui::ScrollArea::vertical().id_salt("delete-details").max_height(body.height()).auto_shrink([false, false]).show(ui, |ui| {
@@ -856,11 +866,13 @@ impl App {
                             let (tt, sub, icon, en) = modes[k];
                             let r = Rect::from_min_size(Pos2::new(x0 + col as f32 * (cw + gap), y), Vec2::new(cw, h));
                             mark(format!("mode-{k}"), r);
-                            let room = cw - 84.0;
-                            let title = ui.painter().layout(tt.to_string(), bold(13.5), theme.text, room);
-                            let subtitle_g = ui.painter().layout(sub.to_string(), font(11.5), theme.text_dim, room);
-                            if title.size().x <= room + 1.0 && subtitle_g.size().x <= room + 1.0 && title.size().y + subtitle_g.size().y + 16.0 <= h + 1.0 {
-                                mark(format!("mode-{k}-fits"), r);
+                            if qa {
+                                let room = cw - 84.0;
+                                let title = ui.painter().layout(tt.to_string(), bold(13.5), theme.text, room);
+                                let subtitle_g = ui.painter().layout(sub.to_string(), font(11.5), theme.text_dim, room);
+                                if title.size().x <= room + 1.0 && subtitle_g.size().x <= room + 1.0 && title.size().y + subtitle_g.size().y + 16.0 <= h + 1.0 {
+                                    mark(format!("mode-{k}-fits"), r);
+                                }
                             }
                             if widgets::wrapped_choice_card(ui, r, Id::new(("mode", k)), selected == k, tt, sub, icon, &theme, en).clicked() { mode = k; }
                         }
@@ -896,7 +908,7 @@ impl App {
             });
             if selected == 1 {
                 let r = Rect::from_min_size(Pos2::new(x0, footer_top), Vec2::new(w, warning_h - 8.0));
-                mark("delete-warning", r);
+                if qa { mark("delete-warning", r); }
                 let g = ui.painter().layout(warn_label.to_string(), font(11.5), theme.text, w - 46.0);
                 ui.painter().rect_filled(r, widgets::cr(8.0), with_alpha(theme.danger, 0.12));
                 widgets::draw_icon(ui.painter(), Icon::Warning, Rect::from_center_size(Pos2::new(r.left() + 18.0, r.center().y), Vec2::splat(15.0)), theme.danger);
@@ -904,9 +916,11 @@ impl App {
             }
             if caution {
                 let r = Rect::from_min_size(Pos2::new(x0, footer_top + warning_h), Vec2::new(w, ack_h - 8.0));
-                mark("ack", r);
-                let g = ui.painter().layout(ack_label.to_string(), font(13.0), theme.text, w - 36.0);
-                mark("ack-text", Rect::from_min_size(Pos2::new(r.left() + 28.0, r.center().y - g.size().y / 2.0), g.size()));
+                if qa {
+                    mark("ack", r);
+                    let g = ui.painter().layout(ack_label.to_string(), font(13.0), theme.text, w - 36.0);
+                    mark("ack-text", Rect::from_min_size(Pos2::new(r.left() + 28.0, r.center().y - g.size().y / 2.0), g.size()));
+                }
                 widgets::wrapped_checkbox(ui, r, Id::new("ack"), &mut ack, ack_label, &theme);
             }
             let backup_ok = match selected {
@@ -925,12 +939,14 @@ impl App {
             let cw = (ui.painter().layout_no_wrap(tr("Cancel").to_string(), bold(13.0), theme.text).size().x + 32.0).max(100.0);
             let b = Rect::from_min_size(Pos2::new(card.right() - 28.0 - bw, card.bottom() - 60.0), Vec2::new(bw, 38.0));
             mark("del-go", b);
-            let g = ui.painter().layout_no_wrap(label.to_string(), bold(13.0), theme.text);
-            mark("del-go-text", Rect::from_center_size(b.center() + Vec2::new(11.0, 0.0), g.size()));
+            if qa {
+                let g = ui.painter().layout_no_wrap(label.to_string(), bold(13.0), theme.text);
+                mark("del-go-text", Rect::from_center_size(b.center() + Vec2::new(11.0, 0.0), g.size()));
+            }
             confirm = widgets::button_ex(ui, b, Id::new("del-go"), label, Some(Icon::Trash), BtnStyle::Danger, &theme, enabled).clicked();
-            if enabled { mark("del-go-enabled", b); }
+            if qa && enabled { mark("del-go-enabled", b); }
             let c = Rect::from_min_size(Pos2::new(b.left() - 10.0 - cw, b.top()), Vec2::new(cw, 38.0));
-            mark("del-cancel", c);
+            if qa { mark("del-cancel", c); }
             close |= widgets::button(ui, c, Id::new("del-cancel"), tr("Cancel"), None, BtnStyle::Ghost, &theme).clicked();
         });
         if browse {
