@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-pub use crate::GITHUB_REPO;
+const GITHUB_REPO: &str = "zel0th/squirreldisk";
 
 /// The zipped, signed and notarized `SquirrelDisk.app` of a release.
 pub const MAC_APP_ASSET: &str = "SquirrelDisk-macOS-app.zip";

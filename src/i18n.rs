@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::RwLock;
+use std::sync::{OnceLock, RwLock};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Script {
@@ -109,12 +109,22 @@ pub const LANGS: [Lang; 25] = [
     lang!("nl", "Nederlands", Latin),
 ];
 
-struct Current {
-    code: &'static str,
-    map: HashMap<&'static str, &'static str>,
-}
+type TranslationMap = HashMap<&'static str, &'static str>;
 
-static CURRENT: RwLock<Option<Current>> = RwLock::new(None);
+// Each language is parsed and retained at most once. Repeated language
+// switches no longer leak another copy of every translated string.
+static MAPS: [OnceLock<TranslationMap>; LANGS.len()] = [const { OnceLock::new() }; LANGS.len()];
+static CURRENT: RwLock<Option<(&'static str, &'static TranslationMap)>> = RwLock::new(None);
+
+fn translations(index: usize) -> &'static TranslationMap {
+    MAPS[index].get_or_init(|| {
+        let map: HashMap<String, String> = serde_json::from_str(LANGS[index].json).unwrap_or_default();
+        map.into_iter()
+            .filter(|(_, v)| !v.trim().is_empty())
+            .map(|(k, v)| (&*Box::leak(k.into_boxed_str()), &*Box::leak(v.into_boxed_str())))
+            .collect()
+    })
+}
 
 pub fn lang(code: &str) -> &'static Lang {
     LANGS.iter().find(|l| l.code == code).unwrap_or(&LANGS[0])
@@ -164,25 +174,18 @@ pub fn resolve(setting: &str) -> &'static str {
 
 /// Switches the UI language.
 pub fn set_language(code: &str) {
-    let l = lang(code);
-    let map: HashMap<String, String> = serde_json::from_str(l.json).unwrap_or_default();
-    // Leak once per switch: a few KB, and it lets `tr` hand out &'static str.
-    let map = map
-        .into_iter()
-        .filter(|(_, v)| !v.trim().is_empty())
-        .map(|(k, v)| (&*Box::leak(k.into_boxed_str()), &*Box::leak(v.into_boxed_str())))
-        .collect();
-    *CURRENT.write().unwrap() = Some(Current { code: l.code, map });
+    let index = LANGS.iter().position(|l| l.code == code).unwrap_or(0);
+    *CURRENT.write().unwrap() = Some((LANGS[index].code, translations(index)));
 }
 
 pub fn current() -> &'static str {
-    CURRENT.read().unwrap().as_ref().map(|c| c.code).unwrap_or("en")
+    CURRENT.read().unwrap().as_ref().map(|(code, _)| *code).unwrap_or("en")
 }
 
 /// Translates an English UI string.
 pub fn tr(key: &'static str) -> &'static str {
     match CURRENT.read().unwrap().as_ref() {
-        Some(c) => c.map.get(key).copied().unwrap_or(key),
+        Some((_, map)) => map.get(key).copied().unwrap_or(key),
         None => key,
     }
 }
@@ -355,6 +358,18 @@ mod tests {
             let missing: Vec<&String> = english_keys.iter().filter(|k| !map.contains_key(*k)).collect();
             assert!(missing.len() <= english_keys.len() / 10, "{}: {} strings missing, e.g. {:?}", l.code, missing.len(), missing.iter().take(3).collect::<Vec<_>>());
         }
+    }
+
+    #[test]
+    fn translation_maps_reused_across_switches() {
+        let ru = LANGS.iter().position(|l| l.code == "ru").unwrap();
+        let en = LANGS.iter().position(|l| l.code == "en").unwrap();
+        let first = translations(ru);
+        for _ in 0..100 {
+            assert!(std::ptr::eq(first, translations(ru)));
+            assert!(!std::ptr::eq(first, translations(en)));
+        }
+        assert_eq!(first.get("Scan"), Some(&"Сканировать"));
     }
 
     #[test]

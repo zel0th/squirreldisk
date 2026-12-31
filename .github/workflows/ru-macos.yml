@@ -1,0 +1,66 @@
+name: Russian macOS build and verify
+
+on:
+  push:
+    branches: [codex/ru-macos-2.7.0]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check Russian dictionary coverage
+        run: |
+          python3 - <<'PY'
+          import json, re, pathlib, collections
+          ru = json.loads(pathlib.Path("assets/i18n/ru.json").read_text())
+          keys = set()
+          for p in pathlib.Path("src").rglob("*.rs"):
+              keys |= {m.group(1).replace(r'\\"', '"') for m in re.finditer(r'\btrf?\(\s*"((?:\\.|[^"\\])*)"', p.read_text())}
+          assert keys and not (keys - ru.keys()), keys - ru.keys()
+          assert all(collections.Counter(re.findall(r"\{\w+\}", k)) == collections.Counter(re.findall(r"\{\w+\}", v)) for k, v in ru.items())
+          print(f"{len(keys)} literal keys, {len(ru)} translated entries, all placeholders preserved")
+          PY
+      - name: Unit tests and release binary
+        run: |
+          test "$(uname -m)" = arm64
+          cargo test --locked --release
+          cargo build --locked --release
+      - name: Bundle and verify disposable scan
+        run: |
+          set -euo pipefail
+          mkdir -p dist "$RUNNER_TEMP/sd-test/config" "$RUNNER_TEMP/sd-test/files"
+          scripts/bundle-macos.sh target/release/squirreldisk dist
+          cp LICENSE README.ru.md dist/SquirrelDisk.app/Contents/Resources/
+          codesign --force --deep --sign - dist/SquirrelDisk.app
+          codesign --verify --deep --strict --verbose=2 dist/SquirrelDisk.app
+          lipo -archs dist/SquirrelDisk.app/Contents/MacOS/SquirrelDisk | grep -Fx arm64
+          BIN="$PWD/dist/SquirrelDisk.app/Contents/MacOS/SquirrelDisk"
+          "$BIN" --version
+          dd if=/dev/zero of="$RUNNER_TEMP/sd-test/files/fixture.bin" bs=4096 count=4
+          SQUIRRELDISK_CONFIG_DIR="$RUNNER_TEMP/sd-test/config" "$BIN" scan "$RUNNER_TEMP/sd-test/files" --fresh --json > dist/scan-fixture.json
+          python3 - <<'PY'
+          import json
+          v=json.load(open("dist/scan-fixture.json"))
+          assert any(n["name"]=="fixture.bin" for n in v["children"]),v
+          PY
+          ditto -c -k --sequesterRsrc --keepParent dist/SquirrelDisk.app dist/SquirrelDisk-macOS-app.zip
+          unzip -tq dist/SquirrelDisk-macOS-app.zip
+          (cd dist && shasum -a 256 SquirrelDisk-macOS-app.zip > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: squirreldisk-russian-arm64
+          path: |
+            dist/SquirrelDisk-macOS-app.zip
+            dist/SHA256SUMS
+            dist/scan-fixture.json
+          if-no-files-found: error
