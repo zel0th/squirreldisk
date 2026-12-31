@@ -1,0 +1,198 @@
+name: Supplemental ru.4 native QA on macOS 26 ARM64
+
+on:
+  push:
+    branches: [codex/supplemental-ru4-macos26]
+    paths: ['.github/workflows/ru4-macos26-supplemental.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - name: Verify hosted Apple Silicon
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = arm64
+          sw_vers
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 26
+          test "$(xcrun --sdk macosx --show-sdk-version | cut -d. -f1)" = 26
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 3698d4722f763ede4ee7d2708251a737bd879813
+          persist-credentials: false
+      - name: Verify unchanged source checkout
+        run: |
+          test "$(git rev-parse HEAD)" = 3698d4722f763ede4ee7d2708251a737bd879813
+          test -z "$(git status --porcelain --untracked-files=no)"
+          git rev-parse HEAD
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check Russian dictionary coverage
+        run: |
+          python3 - <<'PY'
+          import json, re, pathlib, collections
+          ru = json.loads(pathlib.Path("assets/i18n/ru.json").read_text())
+          keys = set()
+          for p in pathlib.Path("src").rglob("*.rs"):
+              keys |= {m.group(1).replace(r'\\"', '"') for m in re.finditer(r'\btrf?\(\s*"((?:\\.|[^"\\])*)"', p.read_text())}
+          assert keys and not (keys - ru.keys()), keys - ru.keys()
+          assert all(collections.Counter(re.findall(r"\{\w+\}", k)) == collections.Counter(re.findall(r"\{\w+\}", v)) for k, v in ru.items())
+          print(f"{len(keys)} literal keys, {len(ru)} translated entries, all placeholders preserved")
+          PY
+      - name: Check privacy surface and legacy flags
+        run: python3 scripts/check-fork-privacy.py
+      - name: Unit tests and release binary
+        run: |
+          test "$(uname -m)" = arm64
+          cargo test --locked --release
+          cargo build --locked --release
+      - name: Bundle and verify disposable scan
+        run: |
+          set -euo pipefail
+          mkdir -p dist "$RUNNER_TEMP/sd-test/config" "$RUNNER_TEMP/sd-test/files"
+          scripts/bundle-macos.sh target/release/squirreldisk dist
+          cp LICENSE README.ru.md dist/SquirrelDisk.app/Contents/Resources/
+          codesign --force --deep --sign - dist/SquirrelDisk.app
+          codesign --verify --deep --strict --verbose=2 dist/SquirrelDisk.app
+          lipo -archs dist/SquirrelDisk.app/Contents/MacOS/SquirrelDisk | grep -Fx arm64
+          BIN="$PWD/dist/SquirrelDisk.app/Contents/MacOS/SquirrelDisk"
+          "$BIN" --version
+          "$BIN" --version | grep -Fx 'squirreldisk 2.7.0-ru.4'
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' dist/SquirrelDisk.app/Contents/Info.plist)" = 2.7.0
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' dist/SquirrelDisk.app/Contents/Info.plist)" = 2.7.4
+          test "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' dist/SquirrelDisk.app/Contents/Info.plist)" = 11.0
+          {
+            git rev-parse HEAD
+            sw_vers
+            uname -m
+            xcodebuild -version
+            xcrun --sdk macosx --show-sdk-version
+            rustc -Vv
+            xcrun vtool -show-build "$BIN"
+          } | tee dist/native-environment.txt
+          dd if=/dev/zero of="$RUNNER_TEMP/sd-test/files/fixture.bin" bs=4096 count=16
+          SQUIRRELDISK_CONFIG_DIR="$RUNNER_TEMP/sd-test/config" "$BIN" scan "$RUNNER_TEMP/sd-test/files" --fresh --json > dist/scan-fixture.json
+          python3 - <<'PY'
+          import json
+          v=json.load(open("dist/scan-fixture.json"))
+          assert v["files"] == 1 and v["size"] == 65536 and any(n["name"]=="fixture.bin" and n["size"]==65536 for n in v["children"]),v
+          PY
+          ditto -c -k --sequesterRsrc --keepParent dist/SquirrelDisk.app dist/SquirrelDisk-macOS-app.zip
+          unzip -tq dist/SquirrelDisk-macOS-app.zip
+          (cd dist && shasum -a 256 SquirrelDisk-macOS-app.zip > SHA256SUMS)
+      - name: Verify actual native AppKit menu across language switches
+        run: |
+          # The dedicated demo diagnostic exits before real disk enumeration.
+          python3 - <<'PY'
+          import pathlib, subprocess, os
+          env = dict(os.environ)
+          root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "sd-menu"
+          root.mkdir(exist_ok=True)
+          report = pathlib.Path("dist/native-menu-report.txt").resolve()
+          env.update(MARKETING_DEMO="1", SQD_NATIVE_MENU_REPORT=str(report), SQUIRRELDISK_LANG="ru", SQUIRRELDISK_CONFIG_DIR=str(root))
+          b = str(pathlib.Path("dist/SquirrelDisk.app/Contents/MacOS/SquirrelDisk").resolve())
+          subprocess.run([b], env=env, check=True, timeout=45)
+          lines = report.read_text().splitlines()
+          assert [x.split(":",1)[0] for x in lines] == ["ru", "en", "ru", "fr", "ru"], lines
+          assert all("111111" in x for x in lines), lines
+          assert "О программе SquirrelDisk" in lines[0] and "Quit SquirrelDisk" in lines[1] and "Quitter SquirrelDisk" in lines[3], lines
+          print(report.read_text())
+          PY
+      - name: Verify cleanup and permission dialogs at minimum and standard dimensions
+        run: |
+          python3 - <<'PY2'
+          import os, pathlib, subprocess
+          root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "sd-dialog"
+          root.mkdir(exist_ok=True)
+          report = pathlib.Path("dist/delete-dialog-report.txt").resolve()
+          env = dict(os.environ, MARKETING_DEMO="1", SQD_NATIVE_DIALOG_REPORT=str(report), SQUIRRELDISK_CONFIG_DIR=str(root))
+          b = str(pathlib.Path("dist/SquirrelDisk.app/Contents/MacOS/SquirrelDisk").resolve())
+          result = subprocess.run([b], env=env, check=False, timeout=90)
+          content = report.read_text() if report.exists() else "(no report)"
+          print(content, flush=True)
+          lines = content.splitlines()
+          assert result.returncode == 0, result.returncode
+          assert len(lines) == 20 and all("pass=true" in line for line in lines), lines
+          assert sum(x.startswith("FDA ") for x in lines) == 4, lines
+          PY2
+      - name: Verify partial scan with a disposable POSIX-permission fixture
+        run: |
+          python3 - <<'PY3'
+          import os, pathlib, subprocess, json, tempfile
+          b = str(pathlib.Path("dist/SquirrelDisk.app/Contents/MacOS/SquirrelDisk").resolve())
+          root = pathlib.Path(tempfile.mkdtemp(prefix="sqd-denied-", dir=os.environ["RUNNER_TEMP"]))
+          folder = root / "files"
+          denied = folder / "denied"
+          denied.mkdir(parents=True)
+          (folder/"visible.bin").write_bytes(bytes(65536))
+          (denied/"unreadable.bin").write_bytes(bytes(65536))
+          config = root / "config"
+          config.mkdir()
+          # This is a POSIX EACCES fixture, not a TCC/FDA grant or an owner path.
+          denied.chmod(0)
+          results = {}
+          try:
+              try:
+                  with os.scandir(denied) as contents:
+                      list(contents)
+              except PermissionError:
+                  pass
+              else:
+                  raise AssertionError("test process can read permission-restricted disposable directory")
+              for mode in ("bulk", "std"):
+                  env = dict(os.environ, SQUIRRELDISK_CONFIG_DIR=str(config))
+                  env.pop("SQD_NO_BULK", None)
+                  if mode == "std":
+                      env["SQD_NO_BULK"] = "1"
+                  raw = subprocess.check_output([b, "scan", str(folder), "--fresh", "--json"], env=env, timeout=60)
+                  v = json.loads(raw)
+                  kids = {n["name"]: n for n in v["children"]}
+                  assert v["files"] == 1, v
+                  assert kids["visible.bin"]["size"] == 65536 and kids["visible.bin"]["files"] == 1, v
+                  assert kids["denied"]["denied"] is True and kids["denied"]["files"] == 0, v
+                  assert not kids["denied"].get("children") and not v.get("denied", False), v
+                  results[mode] = {"visible_files":v["files"], "visible_bytes":kids["visible.bin"]["size"], "denied_directory": True, "denied_files_counted":kids["denied"]["files"]}
+          finally:
+              denied.chmod(0o700)
+          pathlib.Path("dist/partial-scan-report.json").write_text(json.dumps(results, indent=2) + "\n")
+          print(json.dumps(results))
+          PY3
+      - name: Verify actual native window resize and responsive forms
+        run: |
+          python3 - <<'PY4'
+          import os,pathlib,subprocess
+          root=pathlib.Path(os.environ["RUNNER_TEMP"])/"sqd-resize-forms"
+          root.mkdir(exist_ok=True)
+          report=pathlib.Path("dist/native-form-report.txt").resolve()
+          env=dict(os.environ,MARKETING_DEMO="1",SQD_NATIVE_FORM_REPORT=str(report),SQUIRRELDISK_CONFIG_DIR=str(root),SQD_WINDOW="1180x760")
+          b=str(pathlib.Path("dist/SquirrelDisk.app/Contents/MacOS/SquirrelDisk").resolve())
+          result=subprocess.run([b],env=env,check=False,timeout=180)
+          content=report.read_text() if report.exists() else "(no report)"
+          print(content,flush=True)
+          lines=content.splitlines()
+          assert result.returncode==0,result.returncode
+          assert len(lines)==54 and all("resize=true" in x and "field_bounds=true" in x and "separated=true" in x and "retained=true" in x and "pass=true" in x for x in lines),lines
+          PY4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: squirreldisk-ru4-macos26-supplemental-arm64
+          path: |
+            dist/SquirrelDisk-macOS-app.zip
+            dist/SHA256SUMS
+            dist/scan-fixture.json
+            dist/native-menu-report.txt
+            dist/delete-dialog-report.txt
+            dist/partial-scan-report.json
+            dist/native-form-report.txt
+            dist/native-environment.txt
+          if-no-files-found: error
