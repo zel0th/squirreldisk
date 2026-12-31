@@ -1,4 +1,4 @@
-name: Publish verified SquirrelDisk 2.7.0-ru.2
+name: Publish approved and verified SquirrelDisk 2.7.0-ru.2
 on:
   push:
     branches: [codex/publish-squirreldisk-ru.2]
