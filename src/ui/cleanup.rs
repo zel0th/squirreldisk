@@ -124,6 +124,25 @@ impl CleanupUi {
     }
 }
 
+/// Tri-state of the rows that the group checkbox is allowed to select.
+fn bulk_state(rows: impl IntoIterator<Item = (bool, bool)>) -> (usize, u8) {
+    let (count, picked) = rows.into_iter().filter(|(eligible, _)| *eligible).fold((0, 0), |(n, p), (_, picked)| (n + 1, p + usize::from(picked)));
+    (count, if picked == 0 { 0 } else if picked == count { 2 } else { 1 })
+}
+
+#[cfg(test)]
+mod bulk_tests {
+    use super::*;
+    #[test]
+    fn individually_reviewed_caches_do_not_affect_bulk_toggle() {
+        assert_eq!(bulk_state([(true, false), (true, false), (false, true)]), (2, 0));
+        assert_eq!(bulk_state([(true, true), (true, false), (false, true)]), (2, 1));
+        assert_eq!(bulk_state([(true, true), (true, true), (false, false)]), (2, 2));
+        assert_eq!(bulk_state([(true, true), (true, true), (false, true)]), (2, 2));
+        assert_eq!(bulk_state([(false, true), (false, false)]), (0, 0));
+    }
+}
+
 struct Group {
     what: What,
     rows: Vec<(Hit, u64)>,
@@ -411,12 +430,15 @@ impl App {
             let hr = Rect::from_min_size(Pos2::new(list.left(), y), Vec2::new(list.width(), HEAD_H - 6.0));
             if hr.bottom() > list.top() && hr.top() < list.bottom() {
                 let resp = ui.interact(hr.intersect(list), Id::new(("clean-head", g.what as u8)), Sense::click());
-                let picked = g.rows.iter().filter(|r| c.is_picked(&r.0)).count();
-                let state = if picked == 0 { 0 } else if picked == g.rows.len() { 2 } else { 1 };
+                // The group checkbox describes the items it can select.
+                // Individually reviewed tool caches never make a bulk
+                // checkbox stay stuck in its mixed state.
+                let eligible = |r: &&(Hit, u64)| Rules::builtin().rule(r.0.rule).name != "Developer tools";
+                let (bulk_count, state) = bulk_state(g.rows.iter().map(|r| (eligible(&r), c.is_picked(&r.0))));
                 let cb = Rect::from_center_size(Pos2::new(hr.left() + 22.0, hr.center().y), Vec2::splat(18.0));
                 let on_cb = resp.hover_pos().is_some_and(|p| cb.expand(6.0).contains(p));
                 lp.rect_filled(hr, cr(9.0), with_alpha(theme.surface, if resp.hovered() { 0.95 } else { 0.7 }));
-                draw_checkbox(&lp, cb, state, on_cb, &theme, 1.0);
+                draw_checkbox(&lp, cb, state, on_cb && bulk_count > 0, &theme, if bulk_count > 0 { 1.0 } else { 0.4 });
                 let chev = Rect::from_center_size(Pos2::new(hr.left() + 50.0, hr.center().y), Vec2::splat(12.0));
                 widgets::draw_icon(&lp, if open { Icon::Expand } else { Icon::Forward }, chev, theme.text_dim);
                 lp.text(Pos2::new(hr.left() + 66.0, hr.center().y - 8.0), Align2::LEFT_CENTER, what_label(g.what), bold(14.0), theme.text);
@@ -428,12 +450,11 @@ impl App {
                     ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
                 if resp.clicked() {
-                    if on_cb {
+                    if on_cb && bulk_count == 0 {
+                        // Only individually reviewed items remain.
+                    } else if on_cb {
                         let to = state != 2;
-                        for r in &g.rows {
-                            // Tool caches require an individual selection, not
-                            // accidental inclusion in a bulk selection.
-                            if to && Rules::builtin().rule(r.0.rule).name == "Developer tools" { continue; }
+                        for r in g.rows.iter().filter(eligible) {
                             c.picked.insert(r.0.node, to);
                         }
                         self.sfx(Sfx::Blip);

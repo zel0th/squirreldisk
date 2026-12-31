@@ -754,16 +754,20 @@ impl App {
             }
         }
         #[cfg(target_os = "macos")]
-        if matches!(&target, Target::Volume(v) if v.is_boot) && !scan::demo::enabled() {
-            use super::macos::DiskAccess;
-            let access = super::macos::disk_access();
-            if access != DiskAccess::Allowed && !self.fda_explained {
-                self.fda_explained = true;
-                if access == DiskAccess::Denied {
+        if !scan::demo::enabled() && (matches!(&target, Target::Volume(v) if v.is_boot)
+            || matches!(&target, Target::Folder(p) if p == std::path::Path::new("/") || p == std::path::Path::new("/System/Volumes/Data"))) {
+            use super::macos::{access_action, AccessAction};
+            match access_action(super::macos::disk_access(), self.fda_explained) {
+                AccessAction::Continue => {}
+                AccessAction::ExplainDenied => {
+                    self.fda_explained = true;
                     self.open_modal(Modal::FullDiskAccess { target, checked: None });
                     return;
                 }
-                self.toasts.push(crate::i18n::tr("Full Disk Access could not be verified. Inaccessible folders will be skipped.").into(), self.theme.warn);
+                AccessAction::ExplainUnknown => {
+                    self.fda_explained = true;
+                    self.toasts.push(crate::i18n::tr("Full Disk Access could not be verified. Inaccessible folders will be skipped.").into(), self.theme.warn);
+                }
             }
         }
         self.begin_session(target);

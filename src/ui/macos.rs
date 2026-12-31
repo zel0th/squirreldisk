@@ -45,6 +45,17 @@ pub fn set_dock_icon(png: &[u8]) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiskAccess { Allowed, Denied, Unknown }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccessAction { Continue, ExplainDenied, ExplainUnknown }
+
+pub fn access_action(access: DiskAccess, explained: bool) -> AccessAction {
+    match (access, explained) {
+        (_, true) | (DiskAccess::Allowed, false) => AccessAction::Continue,
+        (DiskAccess::Denied, false) => AccessAction::ExplainDenied,
+        (DiskAccess::Unknown, false) => AccessAction::ExplainUnknown,
+    }
+}
+
 fn access_evidence(results: impl IntoIterator<Item = std::io::Result<()>>) -> DiskAccess {
     let (mut allowed, mut denied) = (0, 0);
     for result in results {
@@ -78,6 +89,15 @@ pub fn disk_access() -> DiskAccess {
 mod disk_access_tests {
     use super::*;
     fn err(n: i32) -> std::io::Result<()> { Err(std::io::Error::from_raw_os_error(n)) }
+    #[test]
+    fn denied_or_unknown_explained_once_and_allowed_never_nags() {
+        assert_eq!(access_action(DiskAccess::Allowed, false), AccessAction::Continue);
+        assert_eq!(access_action(DiskAccess::Denied, false), AccessAction::ExplainDenied);
+        assert_eq!(access_action(DiskAccess::Unknown, false), AccessAction::ExplainUnknown);
+        for access in [DiskAccess::Allowed, DiskAccess::Denied, DiskAccess::Unknown] {
+            assert_eq!(access_action(access, true), AccessAction::Continue);
+        }
+    }
     #[test]
     fn access_evidence_is_not_a_boolean_grant() {
         assert_eq!(access_evidence([Ok(()), Ok(())]), DiskAccess::Allowed);

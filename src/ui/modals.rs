@@ -814,7 +814,7 @@ impl App {
                         let hint = tr("3 passes (DoD 5220.22-M). On SSDs and APFS some old data may survive: disk encryption protects it fully.");
                         y += wrapped(ui, Pos2::new(x0 + 28.0, y), w - 28.0, hint, font(11.0), theme.text_faint) + 8.0;
                     }
-                    ui.allocate_rect(Rect::from_min_max(Pos2::new(x0, start_y), Pos2::new(x0 + w, y)), Sense::hover());
+                    ui.advance_cursor_after_rect(Rect::from_min_max(Pos2::new(x0, start_y), Pos2::new(x0 + w, y)));
                 });
             });
             if selected == 1 {
