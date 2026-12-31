@@ -333,7 +333,10 @@ impl App {
             let ink = widgets::tint_tile(p, tile, 9.0, is_volume.then_some(widgets::hue::DISK), 0.0, &theme);
             widgets::draw_icon(p, if is_volume { Icon::Disk } else { Icon::Folder }, tile.shrink(11.0), ink);
             let tx = tile.right() + 14.0;
-            p.text(Pos2::new(tx, head.top() + 30.0), Align2::LEFT_CENTER, &title, bold(15.0), theme.text);
+            let room = (head.right()-176.0-tx).max(0.0);
+            let label = widgets::truncate(p, &title, &bold(15.0), room);
+            p.text(Pos2::new(tx, head.top() + 30.0), Align2::LEFT_CENTER, &label, bold(15.0), theme.text);
+            if super::modals::form_qa_enabled(){super::modals::mark("cleanup-title",Rect::from_min_size(Pos2::new(tx,head.top()+18.0),Vec2::new(room,24.0)));}
             let status = if let Some(e) = &failed {
                 e.clone()
             } else if scanning {
@@ -346,7 +349,7 @@ impl App {
             } else {
                 trf("{size} can be freed · {count} items", &[("size", &fmt_size(total)), ("count", &fmt_count(count as u64))])
             };
-            let st = widgets::truncate(p, &status, &font(12.5), head.width() - 360.0);
+            let st = widgets::truncate(p, &status, &font(12.5), room);
             p.text(Pos2::new(tx, head.top() + 52.0), Align2::LEFT_CENTER, st, font(12.5), if failed.is_some() { theme.danger } else { theme.text_dim });
             if scanning {
                 let bar = Rect::from_min_size(Pos2::new(tx, head.bottom() - 14.0), Vec2::new(head.width() - tx + head.left() - 200.0, 4.0));
@@ -361,6 +364,7 @@ impl App {
             return;
         }
         let again = Rect::from_center_size(Pos2::new(change.left() - 24.0, change.center().y), Vec2::splat(30.0));
+        if super::modals::form_qa_enabled(){super::modals::mark("cleanup-change",change);super::modals::mark("cleanup-again",again);}
         if !scanning && widgets::icon_button(ui, again, Id::new("clean-again"), Icon::Refresh, &theme, true).on_hover_text(tr("Scan again")).clicked() {
             if let Some(t) = c.target.clone() {
                 c.picked.clear();
@@ -374,8 +378,11 @@ impl App {
         let list = Rect::from_min_max(Pos2::new(body.left(), head.bottom() + 14.0), Pos2::new(body.right(), actions.top() - 10.0));
         if found.is_some() && count > 0 {
             let p = ui.painter();
-            p.text(Pos2::new(actions.left() + 4.0, actions.center().y - 9.0), Align2::LEFT_CENTER, trf("{size} selected", &[("size", &fmt_size(sel_size))]), bold(15.0), theme.text);
-            p.text(Pos2::new(actions.left() + 4.0, actions.center().y + 11.0), Align2::LEFT_CENTER, trf("{count} of {total} items", &[("count", &fmt_count(sel_count as u64)), ("total", &fmt_count(count as u64))]), font(12.0), theme.text_dim);
+            let room=(actions.width()-342.0).max(0.0);
+            let selected=trf("{size} selected", &[("size", &fmt_size(sel_size))]);
+            let count_label=trf("{count} of {total} items", &[("count", &fmt_count(sel_count as u64)), ("total", &fmt_count(count as u64))]);
+            p.text(Pos2::new(actions.left() + 4.0, actions.center().y - 9.0), Align2::LEFT_CENTER, widgets::truncate(p,&selected,&bold(15.0),room), bold(15.0), theme.text);
+            p.text(Pos2::new(actions.left() + 4.0, actions.center().y + 11.0), Align2::LEFT_CENTER, widgets::truncate(p,&count_label,&font(12.0),room), font(12.0), theme.text_dim);
             let del = Rect::from_min_size(Pos2::new(actions.right() - 150.0, actions.center().y - 18.0), Vec2::new(150.0, 36.0));
             let show = Rect::from_min_size(Pos2::new(del.left() - 172.0, del.top()), Vec2::new(160.0, 36.0));
             let picked: Vec<u32> = groups.iter().flat_map(|g| g.rows.iter()).filter(|r| c.is_picked(&r.0)).map(|r| r.0.node).collect();
@@ -518,7 +525,7 @@ impl App {
             reveal = widgets::icon_button(ui, rb, id.with("rev"), Icon::Folder, theme, true).on_hover_text(tip).clicked();
             right -= 40.0;
         }
-        let avail = (right - x - 12.0).max(40.0);
+        let avail = (right - x - 12.0).max(0.0);
         let name = widgets::truncate(lp, &n.name, &bold(13.0), avail);
         lp.text(Pos2::new(x, r.center().y - 8.0), Align2::LEFT_CENTER, name, bold(13.0), theme.text);
         let parent = t.path(n.parent);

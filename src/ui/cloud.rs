@@ -166,6 +166,14 @@ impl AccountForm {
         }
     }
 
+    pub(super) fn qa_long_form() -> Self {
+        let mut f=Self::with_provider("s3",&[]);
+        f.name="fake-long-account-".repeat(9);
+        for v in &mut f.values { *v="synthetic-very-long-value-".repeat(12); }
+        f.error=Some("Synthetic long error description. ".repeat(12));
+        f
+    }
+
     /// Straight to the form of one provider (debug screenshots).
     pub fn with_provider(kind: &str, existing: &[Remote]) -> Self {
         let mut f = Self::new(String::new());
@@ -280,23 +288,7 @@ fn test_args(name: &str) -> Vec<String> {
 
 /// Password-style input (dots).
 fn secret_input(ui: &mut Ui, rect: Rect, id: Id, value: &mut String, hint: &str, theme: &Theme) {
-    let focused = ui.memory(|m| m.has_focus(id));
-    let t = ui.ctx().animate_bool_with_time(id.with("f"), focused, 0.15);
-    {
-        let p = ui.painter();
-        p.rect_filled(rect, cr(6.0), lerp_color(with_alpha(theme.bg_bottom, 0.6), with_alpha(theme.bg_bottom, 0.9), t));
-        p.rect_stroke(rect, cr(6.0), Stroke::new(1.0, lerp_color(theme.stroke, theme.accent, t)), egui::StrokeKind::Inside);
-    }
-    let edit = egui::TextEdit::singleline(value)
-        .id(id)
-        .password(true)
-        .frame(egui::Frame::NONE)
-        .font(font(14.0))
-        .text_color(theme.text)
-        .hint_text(egui::RichText::new(hint).color(theme.text_faint).font(font(14.0)))
-        .desired_width(rect.width() - 24.0)
-        .vertical_align(egui::Align::Center);
-    ui.put(rect.shrink2(Vec2::new(12.0, 0.0)), edit);
+    widgets::framed_text_input(ui, rect, id, value, hint, theme, true);
 }
 
 /// Small spinning arc.
@@ -382,7 +374,16 @@ impl App {
                         other => {
                             if let Some((_, Some(Err(e)))) = other {
                                 if e != "cancelled" {
-                                    wrapped(ui, Pos2::new(x0, y), w, &trf("Couldn't install rclone: {error}", &[("error", &e)]), font(12.5), theme.danger);
+                                    let er=Rect::from_min_max(Pos2::new(x0,y),Pos2::new(x0+w,foot_y-8.0));
+                                    let msg=trf("Couldn't install rclone: {error}", &[("error", &e)]);
+                                    if er.height()>0.0 {
+                                        ui.scope_builder(egui::UiBuilder::new().max_rect(er),|ui|{
+                                            ui.set_clip_rect(er.intersect(ui.clip_rect()));
+                                            egui::ScrollArea::vertical().id_salt("rclone-install-error").max_height(er.height()).show(ui,|ui|{
+                                                ui.add(egui::Label::new(egui::RichText::new(msg).font(font(12.5)).color(theme.danger)).wrap());
+                                            });
+                                        });
+                                    }
                                 }
                             }
                             let b = Rect::from_min_size(Pos2::new(card.right() - 190.0, foot_y), Vec2::new(162.0, 36.0));
@@ -403,12 +404,14 @@ impl App {
                         add = widgets::button(ui, ab, Id::new("rc-add"), tr("Add account"), Some(Icon::Plus), BtnStyle::Subtle, &theme).clicked();
                     }
                     y += 30.0;
+                    let list_h = list_h.min((foot_y - y - 24.0 - 18.0 - 38.0 - 12.0).max(1.0));
                     let list = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(w, list_h));
+                    if super::modals::form_qa_enabled() { mark("cloud-list", list); }
                     if remotes.is_empty() {
                         let p = ui.painter();
                         p.rect_stroke(list, cr(10.0), Stroke::new(1.0, theme.stroke), egui::StrokeKind::Inside);
-                        p.text(Pos2::new(list.center().x, list.top() + 26.0), Align2::CENTER_CENTER, tr("No accounts yet"), bold(13.5), theme.text);
-                        let ab = Rect::from_center_size(Pos2::new(list.center().x, list.top() + 62.0), Vec2::new(170.0, 34.0));
+                        if list.height() >= 76.0 { p.text(Pos2::new(list.center().x, list.top() + 22.0), Align2::CENTER_CENTER, tr("No accounts yet"), bold(13.5), theme.text); }
+                        let ab = Rect::from_center_size(Pos2::new(list.center().x, if list.height() >= 76.0 { list.top()+57.0 } else { list.center().y }), Vec2::new(170.0_f32.min(w), 34.0_f32.min(list.height())));
                         mark("rc-add", ab);
                         add = widgets::button(ui, ab, Id::new("rc-add"), tr("Add account"), Some(Icon::Plus), BtnStyle::Primary, &theme).clicked();
                     } else {
@@ -431,7 +434,7 @@ impl App {
                                 let target = format!("{}:", r.name);
                                 let selected = path == target || path.starts_with(&target);
                                 let id = Id::new(("rc-row", &r.name));
-                                let resp = ui.interact(rr, id, Sense::click());
+                                let resp = ui.interact(rr, id, Sense::click()).on_hover_text(&r.name);
                                 let h = ui.ctx().animate_bool_with_time(id, resp.hovered(), 0.1);
                                 let s = ui.ctx().animate_bool_with_time(id.with("s"), selected, 0.12);
                                 let confirming = confirm_remove.as_deref() == Some(r.name.as_str());
@@ -447,10 +450,14 @@ impl App {
                                     p.rect_stroke(rr, cr(8.0), Stroke::new(1.0, lerp_color(theme.stroke, theme.accent, s)), egui::StrokeKind::Inside);
                                     widgets::draw_icon(p, icon, Rect::from_center_size(Pos2::new(rr.left() + 22.0, rr.center().y), Vec2::splat(16.0)), lerp_color(theme.text_dim, theme.accent, s));
                                     if confirming {
-                                        p.text(Pos2::new(rr.left() + 44.0, rr.center().y), Align2::LEFT_CENTER, trf("Remove {name} from rclone?", &[("name", &r.name)]), bold(13.0), theme.text);
+                                        let warning = trf("Remove {name} from rclone?", &[("name", &r.name)]);
+                                        let label = widgets::truncate(p, &warning, &bold(13.0), rr.width()-44.0-194.0);
+                                        p.text(Pos2::new(rr.left() + 44.0, rr.center().y), Align2::LEFT_CENTER, label, bold(13.0), theme.text);
                                     } else {
-                                        p.text(Pos2::new(rr.left() + 44.0, rr.center().y - 8.0), Align2::LEFT_CENTER, &r.name, bold(13.5), theme.text);
-                                        p.text(Pos2::new(rr.left() + 44.0, rr.center().y + 9.0), Align2::LEFT_CENTER, kind_label(&r.kind), font(11.5), theme.text_dim);
+                                        let name = widgets::truncate(p, &r.name, &bold(13.5), rr.width()-44.0-92.0);
+                                        let kind = widgets::truncate(p, &kind_label(&r.kind), &font(11.5), rr.width()-44.0-92.0);
+                                        p.text(Pos2::new(rr.left() + 44.0, rr.center().y - 8.0), Align2::LEFT_CENTER, name, bold(13.5), theme.text);
+                                        p.text(Pos2::new(rr.left() + 44.0, rr.center().y + 9.0), Align2::LEFT_CENTER, kind, font(11.5), theme.text_dim);
                                     }
                                 }
                                 if confirming {
@@ -496,17 +503,23 @@ impl App {
                     y += list_h + 24.0;
                     ui.painter().text(Pos2::new(x0, y), Align2::LEFT_TOP, tr("LOCATION"), bold(11.0), theme.text_faint);
                     y += 18.0;
-                    let r = widgets::text_input(ui, Rect::from_min_size(Pos2::new(x0, y), Vec2::new(w, 38.0)), Id::new("rc-path"), &mut path, "remote:bucket/folder", &theme);
+                    let field = Rect::from_min_size(Pos2::new(x0,y),Vec2::new(w,38.0));
+                    if super::modals::form_qa_enabled() { mark("cloud-location",field); }
+                    let r = widgets::text_input(ui, field, Id::new("rc-path"), &mut path, "remote:bucket/folder", &theme);
                     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         go = true;
                     }
                     let b = Rect::from_min_size(Pos2::new(card.right() - 150.0, foot_y), Vec2::new(122.0, 36.0));
+                    if super::modals::form_qa_enabled() { mark("cloud-footer",b); }
                     go |= widgets::button_ex(ui, b, Id::new("rc-go"), tr("Scan"), Some(Icon::Bolt), BtnStyle::Primary, &theme, path.contains(':')).clicked();
                     let t = Rect::from_min_size(Pos2::new(x0 - 8.0, foot_y), Vec2::new(210.0, 36.0));
                     terminal = widgets::button(ui, t, Id::new("rc-term"), tr("Advanced setup (terminal)"), None, BtnStyle::Ghost, &theme).clicked();
                 }
             }
         });
+        if super::modals::form_qa_enabled() {
+            assert!(!(go||start_install||cancel_install||other_ways||terminal||refresh||remove.is_some()),"form QA must not change cloud accounts or connect");
+        }
         if start_install {
             self.rclone_install = Some(rclone::install(ctx.clone()));
         }
@@ -612,11 +625,18 @@ impl App {
             // --- provider grid
             if form.provider.is_none() && form.original.is_none() {
                 title(ui, card, tr("Add a cloud account"), Some(tr("Pick where your files live.")), &theme);
-                let cols = 3;
+                let body = Rect::from_min_max(Pos2::new(x0,card.top()+92.0),Pos2::new(x0+w,foot_y-10.0));
+                if super::modals::form_qa_enabled() { mark("account-body",body); mark("account-footer",bk); }
+                ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+                  ui.set_clip_rect(body.intersect(ui.clip_rect()));
+                  egui::ScrollArea::vertical().id_salt("provider-grid").max_height(body.height()).auto_shrink([false,false]).show(ui, |ui| {
+                let w = ui.available_width().min(body.width()-12.0);
+                let x0 = ui.cursor().min.x;
+                let cols = if w >= 490.0 {3} else {2};
                 let gap = 10.0;
-                let tw = (w - gap * 2.0) / cols as f32;
+                let tw = (w - gap * (cols-1) as f32) / cols as f32;
                 let th = 56.0;
-                let y0 = card.top() + 100.0;
+                let y0 = ui.cursor().min.y;
                 for (k, p) in PROVIDERS.iter().enumerate().map(|(k, p)| (k, Some(p))).chain(std::iter::once((PROVIDERS.len(), None))) {
                     let r = Rect::from_min_size(Pos2::new(x0 + (k % cols) as f32 * (tw + gap), y0 + (k / cols) as f32 * (th + gap)), Vec2::new(tw, th));
                     let id = Id::new(("prov", k));
@@ -633,10 +653,12 @@ impl App {
                     pn.rect_filled(r, cr(8.0), lerp_color(theme.surface, theme.surface_hi, h));
                     pn.rect_stroke(r, cr(8.0), Stroke::new(1.0, lerp_color(theme.stroke, theme.accent, h)), egui::StrokeKind::Inside);
                     widgets::draw_icon(pn, icon, Rect::from_center_size(Pos2::new(r.left() + 20.0, r.center().y), Vec2::splat(16.0)), lerp_color(theme.text_dim, theme.accent, h));
-                    let lg = pn.layout_no_wrap(label.to_string(), bold(12.5), theme.text);
-                    let clip = pn.with_clip_rect(r.shrink(2.0));
+                    let label_fit = widgets::truncate(pn,label,&bold(12.5),r.width()-46.0);
+                    let sub_fit = widgets::truncate(pn,sub,&font(11.0),r.width()-46.0);
+                    let lg = pn.layout_no_wrap(label_fit, bold(12.5), theme.text);
+                    let clip = pn.with_clip_rect(r.shrink(2.0).intersect(pn.clip_rect()));
                     clip.galley(Pos2::new(r.left() + 38.0, r.center().y - 9.0 - lg.size().y / 2.0), lg, theme.text);
-                    clip.text(Pos2::new(r.left() + 38.0, r.center().y + 9.0), Align2::LEFT_CENTER, sub, font(11.0), theme.text_dim);
+                    clip.text(Pos2::new(r.left() + 38.0, r.center().y + 9.0), Align2::LEFT_CENTER, sub_fit, font(11.0), theme.text_dim);
                     mark(format!("prov:{}", p.map(|p| p.kind).unwrap_or("other")), r);
                     if resp.clicked() {
                         match p {
@@ -645,6 +667,10 @@ impl App {
                         }
                     }
                 }
+                let rows=(PROVIDERS.len()+1).div_ceil(cols);
+                ui.advance_cursor_after_rect(Rect::from_min_size(Pos2::new(x0,y0),Vec2::new(w,rows as f32*(th+gap))));
+                  });
+                });
                 back = widgets::button(ui, bk, Id::new("acc-back"), tr("Back"), Some(Icon::Back), BtnStyle::Ghost, &theme).clicked();
                 return;
             }
@@ -661,46 +687,55 @@ impl App {
                 (None, false) => tr("Enter the details from your provider.").to_string(),
             };
             title(ui, card, &heading, Some(&sub), &theme);
-            let mut y = card.top() + 100.0;
+            let body = Rect::from_min_max(Pos2::new(x0, card.top()+92.0),Pos2::new(x0+w,foot_y-10.0));
+            if super::modals::form_qa_enabled() { mark("account-body",body); mark("account-footer",bk); }
             let enabled = busy.is_none();
-            ui.painter().text(Pos2::new(x0, y), Align2::LEFT_TOP, tr("NAME"), bold(11.0), theme.text_faint);
-            y += 18.0;
-            let nr = Rect::from_min_size(Pos2::new(x0, y), Vec2::new((w - 12.0) / 2.0, 38.0));
-            ui.add_enabled_ui(enabled, |ui| {
-                widgets::text_input(ui, nr, Id::new("acc-name"), &mut form.name, "gdrive", &theme);
-            });
-            let nm = form.name.trim().to_string();
-            let taken = existing.iter().any(|r| r.name == nm) && form.original.as_deref() != Some(nm.as_str());
-            let hint = if taken {
-                Some((tr("That name is already used"), theme.danger))
-            } else if !nm.is_empty() && !rclone::valid_name(&nm) {
-                Some((tr("Letters, numbers, - _ . and spaces only"), theme.danger))
-            } else {
-                Some((tr("Shown in the list; you'll scan it as name:folder"), theme.text_faint))
-            };
-            if let Some((h, c)) = hint {
-                ui.painter().text(Pos2::new(nr.right() + 14.0, nr.center().y), Align2::LEFT_CENTER, h, font(11.5), c);
-            }
-            y += 52.0;
-            let cw = (w - 12.0) / 2.0;
             let editing = form.original.is_some();
-            for (k, fl) in fields.iter().enumerate() {
-                let fx = x0 + (k % 2) as f32 * (cw + 12.0);
-                let fy = y + (k / 2) as f32 * 70.0;
-                let label = if fl.optional { format!("{} · {}", tr(fl.label).to_uppercase(), tr("optional")) } else { tr(fl.label).to_uppercase() };
-                ui.painter().text(Pos2::new(fx, fy), Align2::LEFT_TOP, label, bold(11.0), theme.text_faint);
-                let r = Rect::from_min_size(Pos2::new(fx, fy + 18.0), Vec2::new(cw, 38.0));
-                let id = Id::new(("acc-f", fl.key));
-                let hint = if fl.secret && editing { tr("Unchanged") } else { tr(fl.hint) };
-                ui.add_enabled_ui(enabled, |ui| {
-                    if fl.secret {
-                        secret_input(ui, r, id, &mut form.values[k], hint, &theme);
-                    } else {
-                        widgets::text_input(ui, r, id, &mut form.values[k], hint, &theme);
+            let mut taken = false;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+              ui.set_clip_rect(body.intersect(ui.clip_rect()));
+              egui::ScrollArea::vertical().id_salt("account-form").max_height(body.height()).auto_shrink([false,false]).show(ui, |ui| {
+                let w=ui.available_width().min(body.width()-12.0);
+                let x0=ui.cursor().min.x;
+                let start_y=ui.cursor().min.y;
+                let mut y=start_y;
+                y+=wrapped(ui,Pos2::new(x0,y),w,tr("NAME"),bold(11.0),theme.text_faint)+5.0;
+                let nr = Rect::from_min_size(Pos2::new(x0,y), Vec2::new(w,38.0));
+                ui.add_enabled_ui(enabled, |ui| { widgets::text_input(ui,nr,Id::new("acc-name"),&mut form.name,"gdrive",&theme); });
+                y+=44.0;
+                let nm=form.name.trim().to_string();
+                taken=existing.iter().any(|r|r.name==nm)&&form.original.as_deref()!=Some(nm.as_str());
+                let (hint,color)=if taken { (tr("That name is already used"),theme.danger) }
+                    else if !nm.is_empty()&&!rclone::valid_name(&nm) { (tr("Letters, numbers, - _ . and spaces only"),theme.danger) }
+                    else { (tr("Shown in the list; you'll scan it as name:folder"),theme.text_faint) };
+                y+=wrapped(ui,Pos2::new(x0,y),w,hint,font(11.5),color)+12.0;
+                let cols=if w>=420.0 {2} else {1};
+                let cw=(w-(cols-1) as f32*12.0)/cols as f32;
+                for row in 0..fields.len().div_ceil(cols) {
+                    let start=row*cols;
+                    let end=(start+cols).min(fields.len());
+                    let labels:Vec<_>=fields[start..end].iter().map(|fl|{
+                        let label=if fl.optional {format!("{} · {}",tr(fl.label).to_uppercase(),tr("optional"))} else {tr(fl.label).to_uppercase()};
+                        ui.painter().layout(label,bold(11.0),theme.text_faint,cw)
+                    }).collect();
+                    let lh=labels.iter().map(|g|g.size().y).fold(0.0_f32,f32::max);
+                    for (col,k) in (start..end).enumerate() {
+                        let fl=&fields[k];
+                        let fx=x0+col as f32*(cw+12.0);
+                        let g=labels[col].clone();
+                        if super::modals::form_qa_enabled() {mark(format!("account-label-{k}"),Rect::from_min_size(Pos2::new(fx,y),g.size()));}
+                        ui.painter().galley(Pos2::new(fx,y),g,theme.text_faint);
+                        let r=Rect::from_min_size(Pos2::new(fx,y+lh+6.0),Vec2::new(cw,38.0));
+                        if super::modals::form_qa_enabled(){mark(format!("account-field-{k}"),r);}
+                        let id=Id::new(("acc-f",fl.key));
+                        let hint=if fl.secret&&editing {tr("Unchanged")} else {tr(fl.hint)};
+                        ui.add_enabled_ui(enabled,|ui|{
+                            if fl.secret {secret_input(ui,r,id,&mut form.values[k],hint,&theme);}
+                            else {widgets::text_input(ui,r,id,&mut form.values[k],hint,&theme);}
+                        });
                     }
-                });
-            }
-            y += rows * 70.0;
+                    y+=lh+56.0;
+                }
             if oauth || form.provider.is_none() {
                 let msg = if form.provider.is_none() {
                     tr("SquirrelDisk can rename this account. To change its other settings, use the advanced setup in a terminal.")
@@ -728,17 +763,21 @@ impl App {
                     Pending::Save => tr("Saving…"),
                 };
                 spinner(ui, Pos2::new(x0 + 8.0, y + 10.0), 7.0, theme.accent, time);
-                ui.painter().text(Pos2::new(x0 + 26.0, y + 10.0), Align2::LEFT_CENTER, msg, font(12.5), theme.text);
+                y += wrapped(ui, Pos2::new(x0+26.0,y),w-26.0,msg,font(12.5),theme.text)+8.0;
                 // the browser didn't show up? offer rclone's sign-in link
                 if let Some(link) = t.link.lock().unwrap().clone() {
-                    let lb = Rect::from_min_size(Pos2::new(x0 - 8.0 + 26.0, y + 22.0), Vec2::new(200.0, 30.0));
+                    let lb = Rect::from_min_size(Pos2::new(x0 + 26.0, y), Vec2::new(200.0_f32.min(w-26.0), 30.0));
                     if widgets::button(ui, lb, Id::new("acc-link"), tr("Open the sign-in page"), Some(Icon::LinkOut), BtnStyle::Ghost, &theme).clicked() {
                         open_link = Some(link);
                     }
+                    y+=36.0;
                 }
             } else if let Some(e) = &form.error {
-                wrapped(ui, Pos2::new(x0, y), w, e, font(12.0), theme.danger);
+                y+=wrapped(ui, Pos2::new(x0, y), w, e, font(12.0), theme.danger)+8.0;
             }
+            ui.advance_cursor_after_rect(Rect::from_min_max(Pos2::new(x0,start_y),Pos2::new(x0+w,y+4.0)));
+              });
+            });
             if busy.is_some() {
                 let c = Rect::from_min_size(Pos2::new(card.right() - 128.0, foot_y), Vec2::new(100.0, 36.0));
                 cancel = widgets::button(ui, c, Id::new("acc-cancel"), tr("Cancel"), None, BtnStyle::Ghost, &theme).clicked();
@@ -751,6 +790,9 @@ impl App {
             }
             back = widgets::button(ui, bk, Id::new("acc-back"), tr("Back"), Some(Icon::Back), BtnStyle::Ghost, &theme).clicked();
         });
+        if super::modals::form_qa_enabled() {
+            assert!(!(save||reconnect||terminal||cancel||open_link.is_some()),"form QA must not change cloud accounts or connect");
+        }
         if let Some(i) = picked {
             form.pick(i, &existing);
         }

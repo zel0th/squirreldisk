@@ -177,6 +177,21 @@ impl DupesUi {
         d
     }
 
+    pub(super) fn qa_long_form() -> Self {
+        let mut d=Self::mock();
+        if let Run::Mock(scan)=&mut d.run {scan.started-=scan.length+Duration::from_secs(1);}
+        for(k,place)in d.places.iter_mut().enumerate(){
+            place.label=format!("Synthetic long path {k} {}", "folder".repeat(18));
+            // Synthetic paths only; do not start scanning or request metadata.
+            place.spec=Some(Spec::Local(format!("/SquirrelDisk-QA-{k}").into()));
+        }
+        d.search="synthetic-long-search-".repeat(14);
+        d.rules=vec![Rule{pattern:"**/LongSyntheticRule/".repeat(13),on:true},Rule{pattern:"**/AnotherSyntheticRule/".repeat(10),on:true},Rule{pattern:"**/third/".repeat(12),on:true}];
+        d.rule_draft=Some("synthetic-long-edit-".repeat(20));
+        d.draft_focus=true;
+        d
+    }
+
     fn is_mock(&self) -> bool {
         matches!(self.run, Run::Mock(_))
     }
@@ -744,21 +759,38 @@ impl App {
         self.dupes_top_bar(ui, bar);
 
         let body = Rect::from_min_max(Pos2::new(screen.left() + 16.0, bar.bottom() + 6.0), Pos2::new(screen.right() - 16.0, screen.bottom() - 16.0));
-        let panel_w = (body.width() * 0.34).clamp(300.0, 420.0);
+        let show_panel = body.width() >= 760.0;
+        let panel_w = (body.width() * 0.31).clamp(260.0, 420.0);
         let panel = Rect::from_min_max(Pos2::new(body.right() - panel_w, body.top()), body.max);
-        let left = Rect::from_min_max(body.min, Pos2::new(panel.left() - 16.0, body.bottom()));
+        let left = if show_panel { Rect::from_min_max(body.min, Pos2::new(panel.left() - 16.0, body.bottom())) } else { body };
 
         let places = Rect::from_min_size(left.min, Vec2::new(left.width(), 108.0));
         self.dupes_places(ui, places, &mut d);
         let tools = Rect::from_min_size(Pos2::new(left.left(), places.bottom() + 14.0), Vec2::new(left.width(), 34.0));
-        dupes_toolbar(ui, tools, &mut d, &theme);
-        let rules_top = tools.bottom() + 10.0;
-        let rules_h = dupes_rules(ui, Rect::from_min_size(Pos2::new(left.left(), rules_top), Vec2::new(left.width(), 30.0)), &mut d, &theme);
+        let tools_h = dupes_toolbar(ui, tools, &mut d, &theme);
+        let rules_top = tools.top() + tools_h + 10.0;
         let actions = Rect::from_min_max(Pos2::new(left.left(), left.bottom() - 58.0), left.max);
+        let rule_max_h = (actions.top()-rules_top-54.0).clamp(32.0,100.0);
+        let rule_area=Rect::from_min_size(Pos2::new(left.left(),rules_top),Vec2::new(left.width(),rule_max_h));
+        let rules_h=ui.scope_builder(egui::UiBuilder::new().max_rect(rule_area),|ui|{
+            ui.set_clip_rect(rule_area.intersect(ui.clip_rect()));
+            egui::ScrollArea::vertical().id_salt("dupes-rules-scroll").max_height(rule_max_h).auto_shrink([false,true]).show(ui,|ui|{
+                let pos=ui.cursor().min;
+                let w=ui.available_width().min(rule_area.width()-12.0);
+                let h=dupes_rules(ui,Rect::from_min_size(pos,Vec2::new(w,30.0)),&mut d,&theme);
+                ui.advance_cursor_after_rect(Rect::from_min_size(pos,Vec2::new(w,h)));
+            }).inner_rect.height()
+        }).inner;
         let list = Rect::from_min_max(Pos2::new(left.left(), rules_top + rules_h + 10.0), Pos2::new(left.right(), actions.top() - 10.0));
-        self.dupes_list(ui, list, &mut d);
+        if list.height()>0.0 { self.dupes_list(ui, list, &mut d); }
         self.dupes_actions(ui, actions, &mut d);
-        dupes_preview(ui, panel, &mut d, &theme);
+        if show_panel { dupes_preview(ui, panel, &mut d, &theme); }
+        if super::modals::form_qa_enabled() {
+            super::modals::mark("dupes-left",left);
+            super::modals::mark("dupes-list",list);
+            super::modals::mark("dupes-actions",actions);
+            super::modals::mark("dupes-rules-area",Rect::from_min_size(rule_area.min,Vec2::new(rule_area.width(),rules_h)));
+        }
         self.dupes_add_menu(ui, &mut d);
         self.dupes = Some(d);
     }
@@ -801,24 +833,27 @@ impl App {
         let theme = self.theme.clone();
         card(ui.painter(), r, &theme);
         let inner = r.shrink2(Vec2::new(18.0, 14.0));
-        let right_w = 190.0;
+        let right_w = (inner.width()*0.33).clamp(135.0,190.0);
         let left = Rect::from_min_max(inner.min, Pos2::new(inner.right() - right_w - 24.0, inner.bottom()));
 
         // space to win back
         let (freed, extra) = (d.view().freed, d.view().extra);
         let p = ui.painter();
-        p.text(Pos2::new(inner.right(), inner.top() + 2.0), Align2::RIGHT_TOP, tr("CAN BE FREED"), bold(11.0), theme.text_faint);
+        p.text(Pos2::new(inner.right(), inner.top() + 2.0), Align2::RIGHT_TOP, widgets::truncate(p,tr("CAN BE FREED"),&bold(11.0),right_w), bold(11.0), theme.text_faint);
         let shown = ui.ctx().animate_value_with_time(Id::new("dupes-freed"), freed as f32, 0.35);
         p.text(Pos2::new(inner.right(), inner.top() + 18.0), Align2::RIGHT_TOP, fmt_size(shown as u64), display(30.0), theme.text);
-        p.text(Pos2::new(inner.right(), inner.top() + 58.0), Align2::RIGHT_TOP, trf("of {size} in extra copies", &[("size", &fmt_size(extra))]), font(12.0), theme.text_dim);
+        let extra_label=trf("of {size} in extra copies", &[("size", &fmt_size(extra))]);
+        p.text(Pos2::new(inner.right(), inner.top() + 58.0), Align2::RIGHT_TOP, widgets::truncate(p,&extra_label,&font(12.0),right_w), font(12.0), theme.text_dim);
         p.line_segment([Pos2::new(left.right() + 12.0, inner.top() + 2.0), Pos2::new(left.right() + 12.0, inner.bottom() - 2.0)], Stroke::new(1.0, with_alpha(theme.stroke, 0.6)));
 
         // places
-        p.text(left.left_top(), Align2::LEFT_TOP, tr("COMPARING"), bold(11.0), theme.text_faint);
+        let left_label = widgets::truncate(p,tr("COMPARING"),&bold(11.0),left.width()*0.4);
+        let left_lw=p.layout_no_wrap(left_label.clone(),bold(11.0),theme.text_faint).size().x;
+        p.text(left.left_top(), Align2::LEFT_TOP, left_label, bold(11.0), theme.text_faint);
         // how thorough: samples (fast) or every byte
         {
-            let label = tr("Exact comparison");
-            let lw = p.layout_no_wrap(label.to_string(), font(11.5), Color32::WHITE).size().x;
+            let label=widgets::truncate(p,tr("Exact comparison"),&font(11.5),(left.width()-left_lw-44.0).max(0.0));
+            let lw = p.layout_no_wrap(label.clone(), font(11.5), Color32::WHITE).size().x;
             let track = Rect::from_min_size(Pos2::new(left.right() - 26.0, left.top() - 1.0), Vec2::new(26.0, 15.0));
             let hit = Rect::from_min_max(Pos2::new(track.left() - lw - 8.0, track.top() - 3.0), track.right_bottom() + Vec2::new(0.0, 3.0));
             let id = Id::new("dupes-exact");
@@ -845,7 +880,8 @@ impl App {
         let mut x = left.left();
         let chip_y = left.top() + 20.0;
         let chip_w = |p: &Painter, label: &str| p.layout_no_wrap(label.to_string(), bold(12.5), Color32::WHITE).size().x + 52.0;
-        let labels: Vec<String> = d.places.iter().map(|pl| widgets::truncate(ui.painter(), &pl.label, &bold(12.5), 140.0)).collect();
+        let label_room=(left.width()-52.0-36.0-12.0).clamp(1.0,140.0);
+        let labels: Vec<String> = d.places.iter().map(|pl| widgets::truncate(ui.painter(), &pl.label, &bold(12.5), label_room)).collect();
         let all_w: f32 = labels.iter().map(|l| chip_w(ui.painter(), l) + 8.0).sum();
         // "Add place" in words when there is room, else just a +
         let wide_add = all_w + 108.0 <= left.width() - 30.0;
@@ -855,11 +891,13 @@ impl App {
             let label = &labels[k];
             let rr = Rect::from_min_size(Pos2::new(x, chip_y), Vec2::new(chip_w(ui.painter(), label), 28.0));
             let rest_w = if k + 1 == d.places.len() { 0.0 } else { 70.0 };
-            if rr.right() + rest_w > left.right() - add_w - 38.0 && k > 0 {
+            if rr.right() + rest_w > left.right() - add_w - 8.0 && k > 0 {
                 // no room: say how many more
                 let more = trf("+{n} more", &[("n", &(d.places.len() - k))]);
-                ui.painter().text(Pos2::new(x + 4.0, rr.center().y), Align2::LEFT_CENTER, more, font(12.0), theme.text_dim);
-                x += 64.0;
+                let room=(left.right()-add_w-8.0-x).clamp(0.0,64.0);
+                let label=widgets::truncate(ui.painter(),&more,&font(12.0),(room-4.0).max(0.0));
+                ui.painter().text(Pos2::new(x + 4.0, rr.center().y), Align2::LEFT_CENTER, label, font(12.0), theme.text_dim);
+                x += room;
                 break;
             }
             let id = Id::new(("dupe-place", k));
@@ -891,7 +929,7 @@ impl App {
             }
             x = rr.right() + 8.0;
         }
-        let add = Rect::from_min_size(Pos2::new(x, chip_y), Vec2::new(add_w, 28.0));
+        let add = Rect::from_min_size(Pos2::new(x.min(left.right()-add_w), chip_y), Vec2::new(add_w, 28.0));
         let mut resp = ui.interact(add, Id::new("dupe-add-place"), Sense::click());
         if !wide_add {
             resp = resp.on_hover_text(tr("Add place"));
@@ -912,7 +950,8 @@ impl App {
             d.add_menu = if d.add_menu.is_some() { None } else { Some(add.left_bottom() + Vec2::new(0.0, 6.0)) };
         }
         if d.places.is_empty() {
-            ui.painter().text(Pos2::new(add.right() + 12.0, add.center().y), Align2::LEFT_CENTER, tr("Folders, disks, servers or cloud storage"), font(12.0), theme.text_faint);
+            let note=widgets::truncate(ui.painter(),tr("Folders, disks, servers or cloud storage"),&font(12.0),left.right()-add.right()-12.0);
+            ui.painter().text(Pos2::new(add.right() + 12.0, add.center().y), Align2::LEFT_CENTER, note, font(12.0), theme.text_faint);
         }
         if let Some(k) = remove {
             d.remove_place(k);
@@ -1333,20 +1372,21 @@ impl App {
         let (n, bytes, unsafe_groups) = (v.marked, v.freed, v.unsafe_groups);
         let p = ui.painter();
         let x = r.left() + 20.0;
+        let trash = Rect::from_min_size(Pos2::new(r.right() - 14.0 - 206.0, r.center().y - 17.0), Vec2::new(206.0, 34.0));
+        let clear = Rect::from_min_size(Pos2::new(trash.left() - 10.0 - 84.0, trash.top()), Vec2::new(84.0, 34.0));
+        let auto = Rect::from_min_size(Pos2::new(clear.left() - 8.0 - 136.0, trash.top()), Vec2::new(136.0, 34.0));
+        let room=if r.width()>620.0 {auto.left()-x-12.0} else {trash.left()-x-12.0};
         if n == 0 {
-            p.text(Pos2::new(x, r.center().y), Align2::LEFT_CENTER, tr("Check the copies you want to remove"), font(13.0), theme.text_dim);
+            p.text(Pos2::new(x, r.center().y), Align2::LEFT_CENTER, widgets::truncate(p,tr("Check the copies you want to remove"),&font(13.0),room), font(13.0), theme.text_dim);
         } else {
-            p.text(Pos2::new(x, r.center().y - 9.0), Align2::LEFT_CENTER, trf("{n} copies selected", &[("n", &fmt_count(n as u64))]), bold(13.5), theme.text);
+            let title=trf("{n} copies selected", &[("n", &fmt_count(n as u64))]); p.text(Pos2::new(x, r.center().y - 9.0), Align2::LEFT_CENTER, widgets::truncate(p,&title,&bold(13.5),room), bold(13.5), theme.text);
             let sub = if unsafe_groups > 0 {
                 (trf("{n} files would lose every copy", &[("n", &unsafe_groups)]), theme.danger)
             } else {
                 (trf("{size} will be freed", &[("size", &fmt_size(bytes))]), theme.text_dim)
             };
-            p.text(Pos2::new(x, r.center().y + 10.0), Align2::LEFT_CENTER, sub.0, font(12.0), sub.1);
+            p.text(Pos2::new(x, r.center().y + 10.0), Align2::LEFT_CENTER, widgets::truncate(p,&sub.0,&font(12.0),room), font(12.0), sub.1);
         }
-        let trash = Rect::from_min_size(Pos2::new(r.right() - 14.0 - 206.0, r.center().y - 17.0), Vec2::new(206.0, 34.0));
-        let clear = Rect::from_min_size(Pos2::new(trash.left() - 10.0 - 84.0, trash.top()), Vec2::new(84.0, 34.0));
-        let auto = Rect::from_min_size(Pos2::new(clear.left() - 8.0 - 136.0, trash.top()), Vec2::new(136.0, 34.0));
         if r.width() > 620.0 {
             if widgets::button(ui, auto, Id::new("dupes-auto"), tr("Auto-select"), Some(Icon::Bolt), BtnStyle::Ghost, &theme).clicked() {
                 for g in d.groups.iter_mut() {
@@ -1427,99 +1467,72 @@ impl App {
     }
 }
 
-fn dupes_toolbar(ui: &mut Ui, r: Rect, d: &mut DupesUi, theme: &Theme) {
-    // search
-    let sw = (r.width() * 0.36).clamp(180.0, 300.0);
-    let field = Rect::from_min_size(r.min, Vec2::new(sw, r.height()));
-    let id = Id::new("dupes-search");
-    let focused = ui.memory(|m| m.has_focus(id));
-    let t = ui.ctx().animate_bool_with_time(id.with("f"), focused, 0.15);
-    {
-        let p = ui.painter();
-        p.rect_filled(field, cr(8.0), lerp_color(with_alpha(theme.bg_bottom, 0.55), with_alpha(theme.bg_bottom, 0.9), t));
-        p.rect_stroke(field, cr(8.0), Stroke::new(1.0, lerp_color(with_alpha(theme.stroke, 0.9), theme.accent, t)), egui::StrokeKind::Inside);
-        widgets::draw_icon(p, Icon::Search, Rect::from_center_size(Pos2::new(field.left() + 17.0, field.center().y), Vec2::splat(14.0)), lerp_color(theme.text_faint, theme.accent, t));
-    }
-    let inner = Rect::from_min_max(Pos2::new(field.left() + 32.0, field.top()), Pos2::new(field.right() - if d.search.is_empty() { 10.0 } else { 30.0 }, field.bottom()));
-    let edit = egui::TextEdit::singleline(&mut d.search)
-        .id(id)
-        .frame(egui::Frame::NONE)
-        .font(font(13.0))
-        .text_color(theme.text)
-        .hint_text(egui::RichText::new(tr("Search names and folders")).color(theme.text_faint).font(font(13.0)))
-        .desired_width(inner.width())
-        .vertical_align(egui::Align::Center);
-    if ui.put(inner, edit).changed() {
-        d.scroll = 0.0;
-    }
-    if !d.search.is_empty() {
-        let x = Rect::from_center_size(Pos2::new(field.right() - 16.0, field.center().y), Vec2::splat(20.0));
-        if widgets::icon_button(ui, x, id.with("x"), Icon::Close, theme, true).clicked() {
-            d.search.clear();
-        }
-    }
-
-    // filter
+fn dupes_toolbar(ui: &mut Ui, r: Rect, d: &mut DupesUi, theme: &Theme) -> f32 {
     let segs = [(Filter::All, tr("All")), (Filter::Photos, tr("Photos")), (Filter::Videos, tr("Videos")), (Filter::Other, tr("Other"))];
-    let n = d.view().counts;
-    let counts = |f: Filter| n[segs.iter().position(|s| s.0 == f).unwrap_or(0)];
-    let p = ui.painter().clone();
-    let widths: Vec<f32> = segs
-        .iter()
-        .map(|(f, l)| p.layout_no_wrap(l.to_string(), bold(12.5), Color32::WHITE).size().x + p.layout_no_wrap(counts(*f).to_string(), font(11.5), Color32::WHITE).size().x + 30.0)
-        .collect();
-    let total: f32 = widths.iter().sum::<f32>() + 6.0;
-    let seg_rect = Rect::from_min_size(Pos2::new(field.right() + 12.0, r.top()), Vec2::new(total, r.height()));
-    p.rect_filled(seg_rect, cr(8.0), with_alpha(theme.bg_bottom, 0.55));
-    p.rect_stroke(seg_rect, cr(8.0), Stroke::new(1.0, with_alpha(theme.stroke, 0.9)), egui::StrokeKind::Inside);
-    let mut x = seg_rect.left() + 3.0;
-    for (k, (f, label)) in segs.iter().enumerate() {
-        let rr = Rect::from_min_size(Pos2::new(x, seg_rect.top() + 3.0), Vec2::new(widths[k], seg_rect.height() - 6.0));
-        let sid = Id::new(("dupes-seg", k));
-        let resp = ui.interact(rr, sid, Sense::click());
-        let on = ui.ctx().animate_bool_with_time(sid.with("on"), d.filter == *f, 0.15);
-        let h = ui.ctx().animate_bool_with_time(sid.with("h"), resp.hovered(), 0.1);
-        p.rect_filled(rr, cr(6.0), lerp_color(with_alpha(theme.surface_hi, 0.6 * h), theme.surface_hi, on));
-        let lc = lerp_color(theme.text_dim, theme.text, on.max(h));
-        let lw = p.layout_no_wrap(label.to_string(), bold(12.5), lc).size().x;
-        p.text(Pos2::new(rr.left() + 10.0, rr.center().y), Align2::LEFT_CENTER, *label, bold(12.5), lc);
-        p.text(Pos2::new(rr.left() + 16.0 + lw, rr.center().y), Align2::LEFT_CENTER, counts(*f).to_string(), font(11.5), lerp_color(theme.text_faint, theme.accent, on));
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        if resp.clicked() {
-            d.filter = *f;
-            d.scroll = 0.0;
-        }
-        x += widths[k];
+    let n=d.view().counts;
+    let p=ui.painter().clone();
+    let widths:Vec<f32>=segs.iter().enumerate().map(|(k,(_,l))|p.layout_no_wrap(l.to_string(),bold(12.5),Color32::WHITE).size().x+p.layout_no_wrap(n[k].to_string(),font(11.5),Color32::WHITE).size().x+30.0).collect();
+    let total=widths.iter().sum::<f32>()+6.0;
+    let sort_label=match d.sort { Sort::Size=>tr("Biggest first"), Sort::Copies=>tr("Most copies first"), Sort::Name=>tr("By name") };
+    let sort_w=(p.layout_no_wrap(sort_label.to_string(),bold(12.5),Color32::WHITE).size().x+40.0).min(r.width()*0.45);
+    let ideal_search=(r.width()*0.36).clamp(180.0,300.0);
+    let compact=ideal_search+total+sort_w+24.0>r.width();
+    let sw=if compact {(r.width()-sort_w-10.0).max(1.0)} else {ideal_search};
+    let field=Rect::from_min_size(r.min,Vec2::new(sw,r.height()));
+    let sort=Rect::from_min_size(Pos2::new(r.right()-sort_w,r.top()),Vec2::new(sort_w,r.height()));
+    let seg_rect=if compact {Rect::from_min_size(Pos2::new(r.left(),r.bottom()+6.0),Vec2::new(total.min(r.width()),r.height()))}
+        else {Rect::from_min_size(Pos2::new(field.right()+12.0,r.top()),Vec2::new(total,r.height()))};
+    if super::modals::form_qa_enabled() {
+        super::modals::mark("dupes-search",field);
+        super::modals::mark("dupes-filters",seg_rect);
+        super::modals::mark("dupes-sort",sort);
     }
-
-    // sort
-    let label = match d.sort {
-        Sort::Size => tr("Biggest first"),
-        Sort::Copies => tr("Most copies first"),
-        Sort::Name => tr("By name"),
-    };
-    let lw = p.layout_no_wrap(label.to_string(), bold(12.5), Color32::WHITE).size().x;
-    let sr = Rect::from_min_size(Pos2::new(r.right() - lw - 40.0, r.top()), Vec2::new(lw + 40.0, r.height()));
-    if sr.left() > seg_rect.right() + 8.0 {
-        let sid = Id::new("dupes-sort");
-        let resp = ui.interact(sr, sid, Sense::click());
-        let h = ui.ctx().animate_bool_with_time(sid, resp.hovered(), 0.1);
-        p.rect_filled(sr, cr(8.0), with_alpha(theme.surface_hi, 0.8 * h));
-        p.text(Pos2::new(sr.left() + 12.0, sr.center().y), Align2::LEFT_CENTER, label, bold(12.5), lerp_color(theme.text_dim, theme.text, h));
-        widgets::draw_icon(&p, Icon::Expand, Rect::from_center_size(Pos2::new(sr.right() - 16.0, sr.center().y), Vec2::splat(10.0)), theme.text_faint);
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        if resp.clicked() {
-            d.sort = match d.sort {
-                Sort::Size => Sort::Copies,
-                Sort::Copies => Sort::Name,
-                Sort::Name => Sort::Size,
-            };
-        }
+    let id=Id::new("dupes-search");
+    let focused=ui.memory(|m|m.has_focus(id));
+    let t=ui.ctx().animate_bool_with_time(id.with("f"),focused,0.15);
+    p.rect_filled(field,cr(8.0),lerp_color(with_alpha(theme.bg_bottom,0.55),with_alpha(theme.bg_bottom,0.9),t));
+    p.rect_stroke(field,cr(8.0),Stroke::new(1.0,lerp_color(theme.stroke,theme.accent,t)),egui::StrokeKind::Inside);
+    widgets::draw_icon(&p,Icon::Search,Rect::from_center_size(Pos2::new(field.left()+17.0,field.center().y),Vec2::splat(14.0)),theme.text_dim);
+    let inner=Rect::from_min_max(Pos2::new(field.left()+32.0,field.top()),Pos2::new(field.right()-if d.search.is_empty(){10.0}else{30.0},field.bottom()));
+    if widgets::bounded_text_edit(ui,inner,id,&mut d.search,tr("Search names and folders"),13.0,theme,false).changed(){d.scroll=0.0;}
+    if !d.search.is_empty(){
+        let x=Rect::from_center_size(Pos2::new(field.right()-16.0,field.center().y),Vec2::splat(20.0));
+        if widgets::icon_button(ui,x,id.with("x"),Icon::Close,theme,true).clicked(){d.search.clear();}
     }
+    p.rect_filled(seg_rect,cr(8.0),with_alpha(theme.bg_bottom,0.55));
+    p.rect_stroke(seg_rect,cr(8.0),Stroke::new(1.0,theme.stroke),egui::StrokeKind::Inside);
+    let scale=(seg_rect.width()-6.0)/widths.iter().sum::<f32>();
+    let mut x=seg_rect.left()+3.0;
+    for(k,(f,label))in segs.iter().enumerate(){
+        let ww=widths[k]*scale;
+        let rr=Rect::from_min_size(Pos2::new(x,seg_rect.top()+3.0),Vec2::new(ww,seg_rect.height()-6.0));
+        let sid=Id::new(("dupes-seg",k));
+        let resp=ui.interact(rr,sid,Sense::click()).on_hover_text(format!("{label} ({})",n[k]));
+        let on=ui.ctx().animate_bool_with_time(sid.with("on"),d.filter==*f,0.15);
+        let h=ui.ctx().animate_bool_with_time(sid.with("h"),resp.hovered(),0.1);
+        p.rect_filled(rr,cr(6.0),lerp_color(with_alpha(theme.surface_hi,0.6*h),theme.surface_hi,on));
+        let lc=lerp_color(theme.text_dim,theme.text,on.max(h));
+        let count=n[k].to_string();
+        let count_w=p.layout_no_wrap(count.clone(),font(11.5),theme.text_faint).size().x;
+        let show_count=ww>count_w+46.0;
+        let room=if show_count{ww-count_w-24.0}else{ww-12.0};
+        let label=widgets::truncate(&p,label,&bold(12.5),room);
+        p.text(Pos2::new(rr.left()+6.0,rr.center().y),Align2::LEFT_CENTER,label,bold(12.5),lc);
+        if show_count {p.text(Pos2::new(rr.right()-6.0,rr.center().y),Align2::RIGHT_CENTER,count,font(11.5),lerp_color(theme.text_faint,theme.accent,on));}
+        if resp.clicked(){d.filter=*f;d.scroll=0.0;}
+        if resp.hovered(){ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);}
+        x+=ww;
+    }
+    let sid=Id::new("dupes-sort");
+    let resp=ui.interact(sort,sid,Sense::click()).on_hover_text(sort_label);
+    let h=ui.ctx().animate_bool_with_time(sid,resp.hovered(),0.1);
+    p.rect_filled(sort,cr(8.0),with_alpha(theme.surface_hi,0.8*h));
+    let label=widgets::truncate(&p,sort_label,&bold(12.5),sort.width()-34.0);
+    p.text(Pos2::new(sort.left()+8.0,sort.center().y),Align2::LEFT_CENTER,label,bold(12.5),theme.text_dim);
+    widgets::draw_icon(&p,Icon::Expand,Rect::from_center_size(Pos2::new(sort.right()-16.0,sort.center().y),Vec2::splat(10.0)),theme.text_faint);
+    if resp.clicked(){d.sort=match d.sort{Sort::Size=>Sort::Copies,Sort::Copies=>Sort::Name,Sort::Name=>Sort::Size};}
+    if resp.hovered(){ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);}
+    if compact {r.height()*2.0+6.0}else{r.height()}
 }
 
 /// The "always keep" rules, as chips that wrap. Returns the height used.
@@ -1535,29 +1548,29 @@ fn dupes_rules(ui: &mut Ui, r: Rect, d: &mut DupesUi, theme: &Theme) -> f32 {
         Prefer::ShortestPath => tr("the shortest path"),
     };
     let otherwise = tr("Otherwise keep");
-    let ow = p.layout_no_wrap(otherwise.to_string(), font(12.0), Color32::WHITE).size().x;
-    let pw = p.layout_no_wrap(prefer_label.to_string(), bold(12.5), Color32::WHITE).size().x + 34.0;
-    let pref = Rect::from_min_size(Pos2::new(r.right() - pw, r.top()), Vec2::new(pw, chip_h));
-    let right_limit = pref.left() - ow - 20.0;
-
-    let start_x = r.left() + 22.0 + p.layout_no_wrap(tr("Always keep").to_string(), bold(12.5), Color32::WHITE).size().x + 12.0;
-    let (mut x, mut y) = (start_x, r.top());
-    let mut toggle = None;
-    let mut remove = None;
-    let place = |x: &mut f32, y: &mut f32, w: f32| -> Rect {
-        let limit = if *y == r.top() { right_limit } else { r.right() };
-        if *x + w > limit && *x > start_x {
-            *x = start_x;
-            *y += chip_h + 6.0;
-        }
-        let rr = Rect::from_min_size(Pos2::new(*x, *y), Vec2::new(w, chip_h));
-        *x += w + gap;
+    let ow=p.layout_no_wrap(otherwise.to_string(),font(12.0),Color32::WHITE).size().x;
+    let pw=(p.layout_no_wrap(prefer_label.to_string(),bold(12.5),Color32::WHITE).size().x+34.0).min(r.width()*0.55);
+    let always_w=p.layout_no_wrap(tr("Always keep").to_string(),bold(12.5),Color32::WHITE).size().x+30.0;
+    let stacked=always_w+ow+pw+24.0>r.width();
+    let pref_y=r.top()+if stacked{chip_h+6.0}else{0.0};
+    let pref=Rect::from_min_size(Pos2::new(r.right()-pw,pref_y),Vec2::new(pw,chip_h));
+    let start_x=r.left();
+    let(mut x,mut y)=(start_x,pref.bottom()+6.0);
+    let mut toggle=None;
+    let mut remove=None;
+    let place=|x:&mut f32,y:&mut f32,w:f32|->Rect{
+        let w=w.min(r.width());
+        if *x+w>r.right()&&*x>start_x{*x=start_x;*y+=chip_h+6.0;}
+        let rr=Rect::from_min_size(Pos2::new(*x,*y),Vec2::new(w,chip_h));
+        *x+=w+gap;
         rr
     };
+    if super::modals::form_qa_enabled(){super::modals::mark("dupes-rule-preference",pref);}
     for (k, rule) in d.rules.iter().enumerate() {
-        let txt = widgets::truncate(&p, &rule.pattern, &font(12.5), 240.0);
+        let txt = widgets::truncate(&p, &rule.pattern, &font(12.5), (r.width()-56.0).min(240.0));
         let tw = p.layout_no_wrap(txt.clone(), font(12.5), Color32::WHITE).size().x;
         let rr = place(&mut x, &mut y, tw + 56.0);
+        if super::modals::form_qa_enabled(){super::modals::mark(format!("dupes-rule-{k}"),rr);}
         let id = Id::new(("dupes-rule", k));
         let resp = ui.interact(rr, id, Sense::click());
         let h = ui.ctx().animate_bool_with_time(id.with("h"), resp.hovered(), 0.1);
@@ -1588,6 +1601,7 @@ fn dupes_rules(ui: &mut Ui, r: Rect, d: &mut DupesUi, theme: &Theme) -> f32 {
     // new rule
     if let Some(mut draft) = d.rule_draft.take() {
         let rr = place(&mut x, &mut y, 300.0);
+        if super::modals::form_qa_enabled(){super::modals::mark("dupes-rule-draft",rr);}
         let id = Id::new("dupes-rule-draft");
         let resp = widgets::text_input(ui, rr, id, &mut draft, tr("**/Archive/**  or  ~/Pictures"), theme);
         if d.draft_focus {
@@ -1608,7 +1622,7 @@ fn dupes_rules(ui: &mut Ui, r: Rect, d: &mut DupesUi, theme: &Theme) -> f32 {
         let tw = p.layout_no_wrap(label.to_string(), bold(12.5), Color32::WHITE).size().x;
         let rr = place(&mut x, &mut y, tw + 40.0);
         let id = Id::new("dupes-rule-add");
-        let resp = ui.interact(rr, id, Sense::click());
+        let resp = ui.interact(rr, id, Sense::click()).on_hover_text(&rule.pattern);
         let h = ui.ctx().animate_bool_with_time(id, resp.hovered(), 0.1);
         p.rect_stroke(rr, cr(14.0), Stroke::new(1.0, lerp_color(with_alpha(theme.stroke, 0.9), theme.accent, h)), egui::StrokeKind::Inside);
         widgets::draw_icon(&p, Icon::Plus, Rect::from_center_size(Pos2::new(rr.left() + 16.0, rr.center().y), Vec2::splat(10.0)), lerp_color(theme.text_dim, theme.accent, h));
@@ -1631,13 +1645,14 @@ fn dupes_rules(ui: &mut Ui, r: Rect, d: &mut DupesUi, theme: &Theme) -> f32 {
     }
 
     // otherwise: which copy wins
-    p.text(Pos2::new(pref.left() - 8.0, pref.center().y), Align2::RIGHT_CENTER, otherwise, font(12.0), theme.text_faint);
+    let label=widgets::truncate(&p,otherwise,&font(12.0),(pref.left()-r.left()-8.0-if stacked{0.0}else{always_w}).max(0.0));
+    p.text(Pos2::new(pref.left() - 8.0, pref.center().y), Align2::RIGHT_CENTER, label, font(12.0), theme.text_faint);
     let id = Id::new("dupes-prefer");
     let resp = ui.interact(pref, id, Sense::click());
     let h = ui.ctx().animate_bool_with_time(id, resp.hovered(), 0.1);
     p.rect_filled(pref, cr(8.0), lerp_color(with_alpha(theme.bg_bottom, 0.5), theme.surface_hi, h));
     p.rect_stroke(pref, cr(8.0), Stroke::new(1.0, with_alpha(theme.stroke, 0.9)), egui::StrokeKind::Inside);
-    p.text(Pos2::new(pref.left() + 12.0, pref.center().y), Align2::LEFT_CENTER, prefer_label, bold(12.5), theme.text);
+    p.text(Pos2::new(pref.left() + 8.0, pref.center().y), Align2::LEFT_CENTER, widgets::truncate(&p,prefer_label,&bold(12.5),pref.width()-28.0), bold(12.5), theme.text);
     widgets::draw_icon(&p, Icon::Expand, Rect::from_center_size(Pos2::new(pref.right() - 14.0, pref.center().y), Vec2::splat(9.0)), theme.text_faint);
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -2106,54 +2121,69 @@ impl App {
         let bytes: u64 = batches.iter().map(|b| b.remove.iter().filter(|t| t.frees).count() as u64 * b.size).sum();
         let remote = batches.iter().flat_map(|b| &b.remove).any(|t| t.at != remove::Location::Local);
         let (mut close, mut go) = (false, false);
-        let needs_ack = remote || permanent;
-        let h = 290.0 + per.len().min(6) as f32 * 30.0 + if needs_ack { 40.0 } else { 0.0 } + if remote && !permanent { 24.0 } else { 0.0 };
-        let bd = super::modals::modal_frame(ctx, self.modal_opened, Vec2::new(600.0, h), &theme, |ui, card| {
+        let selected = permanent;
+        let needs_ack = remote || selected;
+        let h = 310.0 + per.len().min(6) as f32 * 30.0 + if needs_ack { 46.0 } else { 0.0 } + if remote && !selected { 30.0 } else { 0.0 };
+        let bd = super::modals::modal_frame(ctx, self.modal_opened, Vec2::new(620.0, h), &theme, |ui, card| {
             let sub = trf("{size} will be freed", &[("size", &fmt_size(bytes))]);
             super::modals::title(ui, card, &trf("Remove {n} copies?", &[("n", &fmt_count(count as u64))]), Some(&sub), &theme);
             close |= super::modals::close_button(ui, card, &theme);
-            let x0 = card.left() + 28.0;
-            let w = card.width() - 56.0;
-            let mut y = card.top() + 96.0;
-            let p = ui.painter();
-            for (label, kind, n, b) in per.iter().take(6) {
-                widgets::draw_icon(p, place_icon(*kind), Rect::from_center_size(Pos2::new(x0 + 8.0, y + 10.0), Vec2::splat(14.0)), theme.text_dim);
-                p.text(Pos2::new(x0 + 26.0, y + 10.0), Align2::LEFT_CENTER, label, bold(13.0), theme.text);
-                p.text(Pos2::new(x0 + w, y + 10.0), Align2::RIGHT_CENTER, format!("{} · {}", trf("{n} copies", &[("n", n)]), fmt_size(*b)), font(12.5), theme.text_dim);
-                y += 30.0;
+            let x0=card.left()+28.0;
+            let w=card.width()-56.0;
+            let ack_label=tr("I understand that these copies cannot be recovered");
+            let ack_h=if needs_ack {widgets::checkbox_height(ui.painter(),w,ack_label)+8.0}else{0.0};
+            let footer=card.bottom()-70.0-ack_h;
+            let body=Rect::from_min_max(Pos2::new(x0,card.top()+88.0),Pos2::new(x0+w,footer-8.0));
+            if super::modals::form_qa_enabled(){super::modals::mark("dupes-confirm-body",body);}
+            ui.scope_builder(egui::UiBuilder::new().max_rect(body),|ui|{
+                ui.set_clip_rect(body.intersect(ui.clip_rect()));
+                egui::ScrollArea::vertical().id_salt("dupes-confirm-details").max_height(body.height()).auto_shrink([false,false]).show(ui,|ui|{
+                    let w=ui.available_width().min(body.width()-12.0);
+                    let x0=ui.cursor().min.x;
+                    let top=ui.cursor().min.y;
+                    let mut y=top;
+                    for(label,kind,n,b) in per.iter().take(6){
+                        let p=ui.painter();
+                        widgets::draw_icon(p,place_icon(*kind),Rect::from_center_size(Pos2::new(x0+8.0,y+10.0),Vec2::splat(14.0)),theme.text_dim);
+                        let amount=format!("{} · {}",trf("{n} copies",&[("n",n)]),fmt_size(*b));
+                        let aw=p.layout_no_wrap(amount.clone(),font(12.5),theme.text_dim).size().x;
+                        let label=widgets::truncate(p,label,&bold(13.0),w-aw-40.0);
+                        p.text(Pos2::new(x0+26.0,y+10.0),Align2::LEFT_CENTER,label,bold(13.0),theme.text);
+                        p.text(Pos2::new(x0+w,y+10.0),Align2::RIGHT_CENTER,amount,font(12.5),theme.text_dim);
+                        y+=30.0;
+                    }
+                    y+=8.0;
+                    let cw=(w-10.0)/2.0;
+                    let t=tr("Move to Trash");let ts=tr("Can be recovered");
+                    let p=tr("Delete permanently");let ps=tr("Cannot be recovered");
+                    let ch=widgets::choice_height(ui.painter(),cw,t,ts).max(widgets::choice_height(ui.painter(),cw,p,ps));
+                    let ar=Rect::from_min_size(Pos2::new(x0,y),Vec2::new(cw,ch));
+                    let br=Rect::from_min_size(Pos2::new(x0+cw+10.0,y),Vec2::new(cw,ch));
+                    if widgets::wrapped_choice_card(ui,ar,Id::new("dupes-mode-trash"),!selected,t,ts,Icon::Trash,&theme,true).clicked(){permanent=false;}
+                    if widgets::wrapped_choice_card(ui,br,Id::new("dupes-mode-perm"),selected,p,ps,Icon::Warning,&theme,true).clicked(){permanent=true;}
+                    y+=ch+12.0;
+                    let note=if selected {tr("The copies are deleted right away, without going to the Trash. One copy of every file always stays, and it is checked before anything is removed.")}else{tr("Files on this computer go to the Trash. One copy of every file always stays, and it is checked before anything is removed.")};
+                    y+=super::modals::wrapped(ui,Pos2::new(x0,y),w,note,font(12.0),theme.text_dim)+10.0;
+                    if remote&&!selected {y+=super::modals::wrapped(ui,Pos2::new(x0,y),w,tr("Servers and cloud storage have no Trash: copies there are deleted for good."),bold(12.0),theme.danger)+8.0;}
+                    ui.advance_cursor_after_rect(Rect::from_min_max(Pos2::new(x0,top),Pos2::new(x0+w,y)));
+                });
+            });
+            if needs_ack{
+                let r=Rect::from_min_size(Pos2::new(x0,footer),Vec2::new(w,ack_h-8.0));
+                widgets::wrapped_checkbox(ui,r,Id::new("dupes-ack"),&mut ack,ack_label,&theme);
+                if super::modals::form_qa_enabled(){super::modals::mark("dupes-confirm-ack",r);}
             }
-            y += 8.0;
-            // how: to the Trash, or for good
-            let cw = (w - 10.0) / 2.0;
-            let a = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(cw, 54.0));
-            let b2 = Rect::from_min_size(Pos2::new(x0 + cw + 10.0, y), Vec2::new(cw, 54.0));
-            if widgets::choice_card(ui, a, Id::new("dupes-mode-trash"), !permanent, tr("Move to Trash"), tr("Can be recovered"), Icon::Trash, &theme, true).clicked() {
-                permanent = false;
-            }
-            if widgets::choice_card(ui, b2, Id::new("dupes-mode-perm"), permanent, tr("Delete permanently"), tr("Cannot be recovered"), Icon::Warning, &theme, true).clicked() {
-                permanent = true;
-            }
-            y += 66.0;
-            let note = if permanent {
-                tr("The copies are deleted right away, without going to the Trash. One copy of every file always stays, and it is checked before anything is removed.")
-            } else {
-                tr("Files on this computer go to the Trash. One copy of every file always stays, and it is checked before anything is removed.")
-            };
-            y += super::modals::wrapped(ui, Pos2::new(x0, y), w, note, font(12.0), theme.text_dim) + 10.0;
-            if remote && !permanent {
-                let warn = tr("Servers and cloud storage have no Trash: copies there are deleted for good.");
-                y += super::modals::wrapped(ui, Pos2::new(x0, y), w, warn, bold(12.0), theme.danger) + 8.0;
-            }
-            if needs_ack {
-                widgets::checkbox(ui, Rect::from_min_size(Pos2::new(x0, y), Vec2::new(w, 24.0)), Id::new("dupes-ack"), &mut ack, tr("I understand that these copies cannot be recovered"), &theme);
-            }
-            let (label, icon) = if permanent { (tr("Delete permanently"), Icon::Warning) } else { (tr("Move to Trash"), Icon::Trash) };
-            let b = Rect::from_min_size(Pos2::new(card.right() - 28.0 - 190.0, card.bottom() - 60.0), Vec2::new(190.0, 36.0));
-            go |= widgets::button_ex(ui, b, Id::new("dupes-go"), label, Some(icon), BtnStyle::Danger, &theme, count > 0 && (ack || !needs_ack)).clicked();
-            let c = Rect::from_min_size(Pos2::new(b.left() - 110.0, b.top()), Vec2::new(100.0, 36.0));
-            close |= widgets::button(ui, c, Id::new("dupes-cancel"), tr("Cancel"), None, BtnStyle::Ghost, &theme).clicked();
+            let(label,icon)=if selected{(tr("Delete permanently"),Icon::Warning)}else{(tr("Move to Trash"),Icon::Trash)};
+            let bw=(ui.painter().layout_no_wrap(label.to_string(),bold(13.0),theme.text).size().x+54.0).min(w-110.0).max(120.0);
+            let b=Rect::from_min_size(Pos2::new(card.right()-28.0-bw,card.bottom()-60.0),Vec2::new(bw,36.0));
+            let enabled=permanent==selected&&count>0&&(ack||!needs_ack);
+            go|=widgets::button_ex(ui,b,Id::new("dupes-go"),label,Some(icon),BtnStyle::Danger,&theme,enabled).clicked();
+            let c=Rect::from_min_size(Pos2::new(b.left()-110.0,b.top()),Vec2::new(100.0,36.0));
+            close|=widgets::button(ui,c,Id::new("dupes-cancel"),tr("Cancel"),None,BtnStyle::Ghost,&theme).clicked();
+            if super::modals::form_qa_enabled(){super::modals::mark("dupes-confirm-go",b);if enabled{super::modals::mark("dupes-confirm-enabled",b);}}
         });
         if go {
+            assert!(!super::modals::form_qa_enabled(),"form QA must never remove files");
             if let Some(d) = self.dupes.as_mut() {
                 d.removing = Some(remove::start(batches, permanent));
             }

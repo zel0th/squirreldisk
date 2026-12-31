@@ -2,7 +2,7 @@ name: Russian macOS build and verify
 
 on:
   push:
-    branches: [codex/ru-macos-2.7.0, codex/ru-macos-2.7.0-ru.2, codex/ru-macos-2.7.0-ru.3]
+    branches: [codex/ru-macos-2.7.0, codex/ru-macos-2.7.0-ru.2, codex/ru-macos-2.7.0-ru.3, codex/ru-macos-2.7.0-ru.4]
   workflow_dispatch:
 
 permissions:
@@ -57,9 +57,9 @@ jobs:
           lipo -archs dist/SquirrelDisk.app/Contents/MacOS/SquirrelDisk | grep -Fx arm64
           BIN="$PWD/dist/SquirrelDisk.app/Contents/MacOS/SquirrelDisk"
           "$BIN" --version
-          "$BIN" --version | grep -Fx 'squirreldisk 2.7.0-ru.3'
+          "$BIN" --version | grep -Fx 'squirreldisk 2.7.0-ru.4'
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' dist/SquirrelDisk.app/Contents/Info.plist)" = 2.7.0
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' dist/SquirrelDisk.app/Contents/Info.plist)" = 2.7.3
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' dist/SquirrelDisk.app/Contents/Info.plist)" = 2.7.4
           dd if=/dev/zero of="$RUNNER_TEMP/sd-test/files/fixture.bin" bs=4096 count=16
           SQUIRRELDISK_CONFIG_DIR="$RUNNER_TEMP/sd-test/config" "$BIN" scan "$RUNNER_TEMP/sd-test/files" --fresh --json > dist/scan-fixture.json
           python3 - <<'PY'
@@ -147,6 +147,22 @@ jobs:
           pathlib.Path("dist/partial-scan-report.json").write_text(json.dumps(results, indent=2) + "\n")
           print(json.dumps(results))
           PY3
+      - name: Verify actual native window resize and responsive forms
+        run: |
+          python3 - <<'PY4'
+          import os,pathlib,subprocess
+          root=pathlib.Path(os.environ["RUNNER_TEMP"])/"sqd-resize-forms"
+          root.mkdir(exist_ok=True)
+          report=pathlib.Path("dist/native-form-report.txt").resolve()
+          env=dict(os.environ,MARKETING_DEMO="1",SQD_NATIVE_FORM_REPORT=str(report),SQUIRRELDISK_CONFIG_DIR=str(root),SQD_WINDOW="1180x760")
+          b=str(pathlib.Path("dist/SquirrelDisk.app/Contents/MacOS/SquirrelDisk").resolve())
+          result=subprocess.run([b],env=env,check=False,timeout=180)
+          content=report.read_text() if report.exists() else "(no report)"
+          print(content,flush=True)
+          lines=content.splitlines()
+          assert result.returncode==0,result.returncode
+          assert len(lines)==54 and all("resize=true" in x and "field_bounds=true" in x and "separated=true" in x and "pass=true" in x for x in lines),lines
+          PY4
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: squirreldisk-russian-arm64
@@ -157,4 +173,5 @@ jobs:
             dist/native-menu-report.txt
             dist/delete-dialog-report.txt
             dist/partial-scan-report.json
+            dist/native-form-report.txt
           if-no-files-found: error

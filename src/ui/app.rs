@@ -323,6 +323,7 @@ pub struct App {
     pub volumes_at: Instant,
     pub modal: Option<Modal>,
     pub modal_opened: Instant,
+    pub form_qa: Option<super::modals::FormQa>,
     #[cfg(target_os = "macos")]
     pub fda_explained: bool,
     pub toasts: Toasts,
@@ -548,6 +549,7 @@ impl App {
             volumes_at: Instant::now(),
             modal: None,
             modal_opened: Instant::now(),
+            form_qa: super::modals::FormQa::from_env(),
             #[cfg(target_os = "macos")]
             fda_explained: false,
             toasts: Toasts::default(),
@@ -914,7 +916,7 @@ impl App {
     }
 
     pub fn start_delete(&mut self, session: usize, items: Vec<DeleteItem>, mode: delete::Mode) {
-        assert!(!(scan::demo::enabled() && std::env::var_os("SQD_NATIVE_DIALOG_REPORT").is_some()), "diagnostic must never invoke deletion");
+        assert!(!(scan::demo::enabled() && (std::env::var_os("SQD_NATIVE_DIALOG_REPORT").is_some() || super::modals::form_qa_enabled())), "diagnostic must never invoke deletion");
         let Some(s) = self.sessions.get_mut(session) else { return };
         let (source, root) = {
             let t = s.tree.read().unwrap();
@@ -967,6 +969,10 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         crate::launchlog::first_frame();
+        if self.form_qa.is_some() {
+            self.form_qa_frame(ui);
+            return;
+        }
         #[cfg(target_os = "macos")]
         match super::macos::traffic_lights(frame) {
             Some(Some(c)) => self.chrome = c,

@@ -35,6 +35,7 @@ pub fn truncate_middle(painter: &egui::Painter, text: &str, font: &egui::FontId,
     if width(text) <= max_w {
         return text.to_string();
     }
+    if width("…") > max_w { return String::new(); }
     let chars: Vec<char> = text.chars().collect();
     let cut = |keep: usize| {
         let head = keep * 2 / 5;
@@ -196,10 +197,11 @@ impl App {
             }
         }
         let n = shown.len();
+        let each=((right_limit-x - 20.0*n as f32)/n.max(1) as f32).max(0.0).min(200.0);
         for (k, (name, target)) in shown.into_iter().enumerate() {
             let last = k + 1 == n;
             let fnt = if last { f_last.clone() } else { f_link.clone() };
-            let label = widgets::truncate(ui.painter(), &name, &fnt, 200.0);
+            let label = widgets::truncate(ui.painter(), &name, &fnt, each);
             let tw = ui.painter().layout_no_wrap(label.clone(), fnt.clone(), Color32::WHITE).size().x;
             let r = Rect::from_min_size(Pos2::new(x, cy - 11.0), Vec2::new(tw + 12.0, 22.0));
             let id = Id::new(("crumb", k));

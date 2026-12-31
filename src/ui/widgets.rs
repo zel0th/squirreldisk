@@ -166,11 +166,12 @@ pub fn button_shaped(ui: &mut Ui, rect: Rect, id: Id, label: &str, icon: Option<
     }
     let total = galley.size().x + icon_w;
     let mut x = r.center().x - total / 2.0;
+    let ink = painter.with_clip_rect(r.intersect(painter.clip_rect()));
     if let Some(ic) = icon {
-        draw_icon(painter, ic, Rect::from_center_size(Pos2::new(x + 8.0, r.center().y), Vec2::splat(16.0)), text);
+        draw_icon(&ink, ic, Rect::from_center_size(Pos2::new(x + 8.0, r.center().y), Vec2::splat(16.0)), text);
         x += icon_w;
     }
-    painter.galley(Pos2::new(x, r.center().y - galley.size().y / 2.0), galley, text);
+    ink.galley(Pos2::new(x, r.center().y - galley.size().y / 2.0), galley, text);
     resp
 }
 
@@ -272,6 +273,10 @@ pub fn ring(painter: &Painter, center: Pos2, radius: f32, width: f32, frac: f32,
 
 /// Frameless text input on a custom rounded field.
 pub fn text_input(ui: &mut Ui, rect: Rect, id: Id, value: &mut String, hint: &str, theme: &Theme) -> Response {
+    framed_text_input(ui, rect, id, value, hint, theme, false)
+}
+
+pub fn framed_text_input(ui: &mut Ui, rect: Rect, id: Id, value: &mut String, hint: &str, theme: &Theme, password: bool) -> Response {
     let focused = ui.memory(|m| m.has_focus(id));
     let t = ui.ctx().animate_bool_with_time(id.with("f"), focused, 0.15);
     {
@@ -279,16 +284,34 @@ pub fn text_input(ui: &mut Ui, rect: Rect, id: Id, value: &mut String, hint: &st
         painter.rect_filled(rect, cr(6.0), lerp_color(with_alpha(theme.bg_bottom, 0.6), with_alpha(theme.bg_bottom, 0.9), t));
         painter.rect_stroke(rect, cr(6.0), Stroke::new(1.0, lerp_color(theme.stroke, theme.accent, t)), StrokeKind::Inside);
     }
-    let inner = rect.shrink2(Vec2::new(12.0, 0.0));
+    let inner = rect.shrink2(Vec2::new(12.0_f32.min(rect.width() * 0.2), 0.0));
+    bounded_text_edit(ui, inner, id, value, hint, 14.0, theme, password)
+}
+
+/// Single-line editing remains scrollable horizontally, but painting, cursor,
+/// selection and hit target are constrained to the allocated field. Do not
+/// let a long value or hint enlarge a neighbouring control's layout.
+pub fn bounded_text_edit(ui: &mut Ui, rect: Rect, id: Id, value: &mut String, hint: &str, font_size: f32, theme: &Theme, password: bool) -> Response {
     let edit = egui::TextEdit::singleline(value)
         .id(id)
+        .password(password)
         .frame(egui::Frame::NONE)
-        .font(font(14.0))
+        .margin(egui::Margin::ZERO)
+        .font(font(font_size))
         .text_color(theme.text)
-        .hint_text(egui::RichText::new(hint).color(theme.text_faint).font(font(14.0)))
-        .desired_width(inner.width())
+        .hint_text(egui::RichText::new(hint).color(theme.text_faint).font(font(font_size)))
+        .desired_width(rect.width().max(1.0))
+        .clip_text(true)
         .vertical_align(egui::Align::Center);
-    ui.put(inner, edit)
+    let answer = ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+        ui.put(rect, edit)
+    }).inner;
+    if super::modals::form_qa_enabled() {
+        super::modals::mark(format!("field:{id:?}:bounds"), rect);
+        super::modals::mark(format!("field:{id:?}:actual"), answer.rect);
+    }
+    answer
 }
 
 /// A selectable card (radio-like).
@@ -423,10 +446,12 @@ pub fn stepper(ui: &mut Ui, rect: Rect, id: Id, value: &mut usize, min: usize, m
 
 /// Text truncated with an ellipsis to fit `max_w`.
 pub fn truncate(painter: &Painter, text: &str, font: &FontId, max_w: f32) -> String {
+    if max_w <= 0.0 { return String::new(); }
     let w = |s: &str| painter.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x;
     if w(text) <= max_w {
         return text.to_string();
     }
+    if w("…") > max_w { return String::new(); }
     let chars: Vec<char> = text.chars().collect();
     let (mut lo, mut hi) = (0usize, chars.len());
     while lo < hi {

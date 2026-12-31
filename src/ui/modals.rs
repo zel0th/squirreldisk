@@ -23,9 +23,16 @@ pub(super) fn mark(name: impl Into<String>, rect: Rect) {
     MARKS.with(|m| m.borrow_mut().push((name.into(), rect)));
 }
 
-fn dialog_qa_enabled() -> bool {
-    crate::scan::demo::enabled() && std::env::var_os("SQD_NATIVE_DIALOG_REPORT").is_some()
+pub(super) fn form_qa_enabled() -> bool {
+    crate::scan::demo::enabled() && std::env::var_os("SQD_NATIVE_FORM_REPORT").is_some()
 }
+
+fn dialog_qa_enabled() -> bool {
+    crate::scan::demo::enabled() && (std::env::var_os("SQD_NATIVE_DIALOG_REPORT").is_some() || form_qa_enabled())
+}
+
+pub(super) fn clear_form_marks() { MARKS.with(|m| m.borrow_mut().clear()); }
+pub(super) fn take_form_marks() -> Vec<(String, Rect)> { MARKS.with(|m| std::mem::take(&mut *m.borrow_mut())) }
 
 /// Draws backdrop + card; returns whether the backdrop was clicked.
 pub(super) fn modal_frame(ctx: &egui::Context, opened: Instant, size: Vec2, theme: &Theme, add: impl FnOnce(&mut Ui, Rect)) -> bool {
@@ -42,25 +49,59 @@ pub(super) fn modal_frame(ctx: &egui::Context, opened: Instant, size: Vec2, them
         widgets::shadow(p, card, 14.0, 1.3 * e, theme);
         p.rect_filled(card, cr(14.0), with_alpha(lerp_color(theme.surface, theme.bg_top, 0.3), e));
         p.rect_stroke(card, cr(14.0), Stroke::new(1.0, with_alpha(theme.stroke, e)), egui::StrokeKind::Inside);
-        // gentle accent glow at the top
-        let p2 = p.with_clip_rect(card);
-        let _ = &p2;
+        if form_qa_enabled() { mark("form-card", card); }
         if resp.clicked() {
             if let Some(pos) = resp.interact_pointer_pos() {
                 backdrop_clicked = !card.contains(pos);
             }
         }
-        ui.scope_builder(egui::UiBuilder::new().max_rect(card), |ui| add(ui, card));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(card), |ui| {
+            ui.set_clip_rect(card.intersect(ui.clip_rect()));
+            add(ui, card);
+        });
     });
     backdrop_clicked
 }
 
 pub(super) fn title(ui: &Ui, card: Rect, text: &str, sub: Option<&str>, theme: &Theme) {
     let p = ui.painter();
-    p.text(card.left_top() + Vec2::new(28.0, 26.0), Align2::LEFT_TOP, text, display(19.0), theme.text);
+    let width = (card.width() - 92.0).max(0.0);
+    let f = display(19.0);
+    let label = widgets::truncate(p, text, &f, width);
+    let r = Rect::from_min_size(card.left_top() + Vec2::new(28.0, 26.0), Vec2::new(width, 26.0));
+    p.with_clip_rect(r.intersect(p.clip_rect())).text(r.left_top(), Align2::LEFT_TOP, &label, f, theme.text);
+    if label != text { ui.interact(r, Id::new("modal-title-tip"), Sense::hover()).on_hover_text(text); }
     if let Some(s) = sub {
-        p.text(card.left_top() + Vec2::new(28.0, 58.0), Align2::LEFT_TOP, s, font(12.5), theme.text_dim);
+        let f = font(12.5);
+        let r = Rect::from_min_size(card.left_top() + Vec2::new(28.0, 58.0), Vec2::new((card.width()-56.0).max(0.0), 24.0));
+        let label = widgets::truncate(p, s, &f, r.width());
+        p.with_clip_rect(r.intersect(p.clip_rect())).text(r.left_top(), Align2::LEFT_TOP, &label, f, theme.text_dim);
+        if label != s { ui.interact(r, Id::new("modal-subtitle-tip"), Sense::hover()).on_hover_text(s); }
     }
+}
+
+/// A settings row measures both wrapped labels before positioning the control.
+/// A very narrow row stacks the control below the text instead of covering it.
+fn setting_row(ui: &Ui, key: &str, x: f32, y: f32, w: f32, control_w: f32, control_h: f32, label: &str, sub: &str, theme: &Theme) -> (Rect, f32) {
+    let cw = control_w.min(w);
+    let stacked = cw > 0.0 && w - cw - 14.0 < 165.0;
+    let room = if stacked || cw <= 0.0 { w } else { w - cw - 14.0 };
+    let p = ui.painter();
+    let title = p.layout(label.to_string(), bold(13.5), theme.text, room.max(1.0));
+    let desc = p.layout(sub.to_string(), font(11.5), theme.text_dim, room.max(1.0));
+    let th = title.size().y + desc.size().y + 4.0;
+    let h = if stacked { th + 6.0 + control_h } else { th.max(control_h) };
+    let top = y + if stacked { 0.0 } else { (h - th) / 2.0 };
+    let ty = top + title.size().y + 4.0;
+    let text_rect = Rect::from_min_size(Pos2::new(x, top), Vec2::new(room, th));
+    let ctl = Rect::from_min_size(Pos2::new(x+w-cw, if stacked { y+th+6.0 } else { y+(h-control_h)/2.0 }), Vec2::new(cw,control_h));
+    p.galley(Pos2::new(x, top), title, theme.text);
+    p.galley(Pos2::new(x, ty), desc, theme.text_dim);
+    if form_qa_enabled() {
+        mark(format!("setting:{key}:text"), text_rect);
+        if cw > 0.0 { mark(format!("setting:{key}:control"), ctl); }
+    }
+    (ctl, h + 12.0)
 }
 
 pub(super) fn close_button(ui: &mut Ui, card: Rect, theme: &Theme) -> bool {
@@ -74,6 +115,151 @@ pub(super) fn wrapped(ui: &Ui, pos: Pos2, width: f32, text: &str, f: egui::FontI
     let h = g.size().y;
     ui.painter().galley(pos, g, color);
     h
+}
+
+/// Hosted-only resize diagnostic. Unlike the headless geometry helper, this
+/// runs inside eframe's actual native-window UI callback and requests native
+/// viewport sizes. No input events invoke scan, connection or deletion.
+pub struct FormQa {
+    report: std::path::PathBuf,
+    index: usize,
+    phase: u8,
+    frames: usize,
+    started: Instant,
+    text: String,
+    ok: bool,
+}
+impl FormQa {
+    pub fn from_env() -> Option<Self> {
+        if !form_qa_enabled() {return None;}
+        Some(Self {report:std::env::var_os("SQD_NATIVE_FORM_REPORT")?.into(),index:0,phase:0,frames:0,started:Instant::now(),text:String::new(),ok:true})
+    }
+}
+impl App {
+    pub fn form_qa_frame(&mut self, ui:&mut Ui) {
+        use super::app::{Screen,Session,RcloneState};
+        let mut q=self.form_qa.take().expect("QA state");
+        let ctx=ui.ctx().clone();
+        let modes=["settings","ssh","ssh-auth","cloud-list","cloud-provider","cloud-form","duplicates","dupes-confirm","cleanup"];
+        let sizes=[(860.0,560.0),(980.0,620.0),(1180.0,760.0)];
+        let languages=["ru","en"];
+        let combo=q.index/modes.len();
+        if combo>=sizes.len()*languages.len(){
+            let out=std::fs::write(&q.report,&q.text).is_ok();
+            std::process::exit(if q.ok&&out{0}else{1});
+        }
+        let lang=languages[combo/sizes.len()];
+        let size=sizes[combo%sizes.len()];
+        let mode=modes[q.index%modes.len()];
+        let actual=ctx.content_rect().size();
+        let reached=(actual.x-size.0).abs()<=8.0&&(actual.y-size.1).abs()<=8.0;
+        if q.phase==0 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(size.0,size.1)));
+            q.started=Instant::now();q.phase=1;q.frames=0;
+        } else if q.phase==1 && reached {
+            crate::i18n::set_language(lang);
+            super::app::install_fonts(&ctx,lang,false);
+            self.settings.language=lang.into();self.settings.sound=false;
+            self.modal=None;self.screen=Screen::Home;
+            for session in &self.sessions {session.progress.cancel.store(true,Ordering::Relaxed);}
+            self.sessions.clear();self.cleanup=None;self.dupes=None;
+            self.ssh_hosts=vec!["synthetic-remote-".repeat(9)];
+            self.settings.ssh_history=vec!["fake-ssh-history-".repeat(4)];
+            let long="synthetic-long-value-".repeat(14);
+            *self.rclone.lock().unwrap()=RcloneState::Ready((0..8).map(|n|crate::rclone::Remote{name:format!("fake-{n}-{}",long),kind:"sftp".into(),params:vec![]}).collect());
+            match mode {
+                "settings"=>{self.settings_scroll=0.0;self.lang_picker=false;self.open_modal(Modal::Settings);}
+                "ssh"=>self.open_modal(Modal::Ssh {host:long.clone(),path:format!("/{long}")}),
+                "ssh-auth"=>self.open_modal(Modal::SshAuth {host:long.clone(),path:"/qa".into(),secret:long.clone(),retry:false}),
+                "cloud-list"=>self.open_modal(Modal::Rclone {path:format!("fake:{long}"),confirm_remove:None}),
+                "cloud-provider"=>self.open_modal(Modal::CloudAccount(Box::new(super::cloud::AccountForm::new(String::new())))),
+                "cloud-form"=>self.open_modal(Modal::CloudAccount(Box::new(super::cloud::AccountForm::qa_long_form()))),
+                "duplicates"=>{self.dupes=Some(super::dupes::DupesUi::qa_long_form());self.screen=Screen::Dupes;}
+                "dupes-confirm"=>{self.dupes=Some(super::dupes::DupesUi::qa_long_form());self.open_modal(Modal::DupesConfirm{ack:false,permanent:true});}
+                "cleanup"=>{
+                    let target=Target::Folder("/SquirrelDisk-Form-QA".into());
+                    let mut s=Session::new(target.clone());s.title=long.clone();
+                    self.sessions.push(s);
+                    self.open_cleanup();
+                    if let Some(c)=&mut self.cleanup{c.target=Some(target);}
+                }
+                _=>unreachable!(),
+            }
+            self.modal_opened=Instant::now()-std::time::Duration::from_secs(1);
+            q.phase=2;q.frames=0;
+        } else if q.phase==1 && q.started.elapsed()>std::time::Duration::from_secs(8) {
+            q.ok=false;
+            q.text.push_str(&format!("{lang} {}x{} actual={}x{} {mode} resize=false pass=false\n",size.0,size.1,actual.x,actual.y));
+            q.index+=1;q.phase=0;
+        } else if q.phase==2 {
+            self.marks.clear();clear_form_marks();
+            let screen=ctx.content_rect();
+            match mode {
+                "duplicates"=>self.dupes_ui(ui,screen),
+                "cleanup"=>self.cleanup_ui(ui,screen),
+                _=>self.modal_ui(&ctx)
+            }
+            // Direct screen functions do not call modal_ui's mark flush.
+            for(key,r) in take_form_marks(){self.marks.insert(key,r);}
+            q.frames+=1;
+            if q.frames>=4{
+                let rect=|k:&str|self.marks.get(k).copied().unwrap_or(Rect::NOTHING);
+                let inside=|o:Rect,i:Rect|i.is_positive()&&o.expand(1.0).contains(i.min)&&o.expand(1.0).contains(i.max);
+                let horizontal=|o:Rect,i:Rect|i.is_positive()&&i.left()>=o.left()-1.0&&i.right()<=o.right()+1.0;
+                let separated=|a:Rect,b:Rect|a.is_positive()&&b.is_positive()&&!a.shrink(0.5).intersects(b.shrink(0.5));
+                let card=rect("form-card");
+                let mut fields=0;
+                let mut fields_ok=true;
+                for(key,bounds)in &self.marks{
+                    if let Some(prefix)=key.strip_suffix(":bounds").filter(|s|s.starts_with("field:")){
+                        fields+=1;
+                        fields_ok&=inside(*bounds,rect(&format!("{prefix}:actual")));
+                    }
+                }
+                let detail=match mode{
+                    "settings"=>{
+                        let mut pairs=0;let mut ok=true;
+                        for(key,text)in &self.marks {
+                            if let Some(prefix)=key.strip_suffix(":text").filter(|k|k.starts_with("setting:")){
+                                ok&=horizontal(card,*text);
+                                if let Some(control)=self.marks.get(&format!("{prefix}:control")){
+                                    pairs+=1;ok&=horizontal(card,*control)&&separated(*text,*control);
+                                }
+                            }
+                        }
+                        ok&&pairs>=8
+                    }
+                    "ssh"=>fields>=2&&inside(card,rect("ssh-footer"))&&self.marks.iter().filter(|(k,_)|k.starts_with("field:")&&k.ends_with(":bounds")).all(|(_,r)|inside(card,*r)&&r.bottom()<rect("ssh-footer").top()),
+                    "ssh-auth"=>fields>=1&&inside(card,rect("auth-footer"))&&self.marks.iter().filter(|(k,_)|k.starts_with("field:")&&k.ends_with(":bounds")).all(|(_,r)|inside(card,*r)&&r.bottom()<rect("auth-footer").top()),
+                    "cloud-list"=>fields>=1&&inside(card,rect("cloud-list"))&&inside(card,rect("cloud-location"))&&inside(card,rect("cloud-footer"))&&rect("cloud-list").bottom()<rect("cloud-location").top()&&rect("cloud-location").bottom()<rect("cloud-footer").top(),
+                    "cloud-provider"=>inside(card,rect("account-body"))&&inside(card,rect("account-footer"))&&rect("account-body").bottom()<rect("account-footer").top(),
+                    "cloud-form"=>{
+                        let body=rect("account-body");
+                        let mut pairs=0;let mut ok=inside(card,body)&&inside(card,rect("account-footer"))&&body.bottom()<rect("account-footer").top();
+                        for(key,label)in &self.marks{
+                            if let Some(k)=key.strip_prefix("account-label-"){pairs+=1;let f=rect(&format!("account-field-{k}"));ok&=horizontal(body,*label)&&horizontal(body,f)&&separated(*label,f);}
+                        }
+                        ok&&pairs>=2&&fields>=3
+                    }
+                    "duplicates"=>{
+                        let left=rect("dupes-left");let search=rect("dupes-search");let filters=rect("dupes-filters");let sort=rect("dupes-sort");let pref=rect("dupes-rule-preference");
+                        let mut ok=inside(screen,left)&&inside(left,search)&&inside(left,filters)&&inside(left,sort)&&separated(search,filters)&&separated(search,sort)&&separated(filters,sort)&&horizontal(left,pref)&&rect("dupes-list").height()>0.0&&rect("dupes-list").bottom()<rect("dupes-actions").top();
+                        for (k,r) in &self.marks{if k.starts_with("dupes-rule-") && k!="dupes-rule-preference"&&k!="dupes-rules-area" {ok&=horizontal(left,*r)&&separated(pref,*r);}}
+                        ok&&fields>=1
+                    }
+                    "dupes-confirm"=>inside(card,rect("dupes-confirm-body"))&&inside(card,rect("dupes-confirm-ack"))&&inside(card,rect("dupes-confirm-go"))&&rect("dupes-confirm-body").bottom()<=rect("dupes-confirm-ack").top()&&rect("dupes-confirm-ack").bottom()<=rect("dupes-confirm-go").top()&&!self.marks.contains_key("dupes-confirm-enabled"),
+                    "cleanup"=>inside(screen,rect("cleanup-title"))&&inside(screen,rect("cleanup-again"))&&inside(screen,rect("cleanup-change"))&&separated(rect("cleanup-title"),rect("cleanup-again"))&&separated(rect("cleanup-title"),rect("cleanup-change")),
+                    _=>false,
+                };
+                let pass=reached&&fields_ok&&detail;
+                q.ok&=pass;
+                q.text.push_str(&format!("{lang} {}x{} actual={}x{} {mode} resize={reached} fields={fields} field_bounds={fields_ok} separated={detail} pass={pass}\n",size.0,size.1,actual.x,actual.y));
+                q.index+=1;q.phase=0;
+            }
+        }
+        self.form_qa=Some(q);
+        ctx.request_repaint_after(std::time::Duration::from_millis(40));
+    }
 }
 
 impl App {
@@ -232,23 +418,8 @@ impl App {
             y += 18.0;
             let r = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(w, 38.0));
             let id = Id::new("ssh-secret");
-            {
-                let p = ui.painter();
-                p.rect_filled(r, cr(6.0), with_alpha(theme.bg_bottom, 0.9));
-                p.rect_stroke(r, cr(6.0), Stroke::new(1.0, if retry { theme.danger } else { theme.accent }), egui::StrokeKind::Inside);
-            }
-            let edit = egui::TextEdit::singleline(&mut secret)
-                .id(id)
-                .password(true)
-                .frame(egui::Frame::NONE)
-                .font(font(14.0))
-                .text_color(theme.text)
-                .desired_width(w - 24.0)
-                .vertical_align(egui::Align::Center);
-            let resp = ui.put(r.shrink2(Vec2::new(12.0, 0.0)), edit);
-            if !resp.has_focus() && secret.is_empty() {
-                resp.request_focus();
-            }
+            let resp = widgets::framed_text_input(ui, r, id, &mut secret, "", &theme, true);
+            if !resp.has_focus() && secret.is_empty() { resp.request_focus(); }
             if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 go = true;
             }
@@ -256,11 +427,13 @@ impl App {
             let note = if retry { tr("That didn't work, please try again.") } else { tr("Kept in memory for this session only, never saved to disk.") };
             ui.painter().text(Pos2::new(x0, y), Align2::LEFT_TOP, note, font(12.0), if retry { theme.danger } else { theme.text_faint });
             let b = Rect::from_min_size(Pos2::new(card.right() - 150.0, card.bottom() - 60.0), Vec2::new(122.0, 36.0));
+            if form_qa_enabled(){mark("auth-footer",b);}
             go |= widgets::button_ex(ui, b, Id::new("auth-go"), tr("Connect"), Some(Icon::Bolt), BtnStyle::Primary, &theme, !secret.is_empty()).clicked();
             let c = Rect::from_min_size(Pos2::new(card.right() - 260.0, card.bottom() - 60.0), Vec2::new(100.0, 36.0));
             close |= widgets::button(ui, c, Id::new("auth-cancel"), tr("Cancel"), None, BtnStyle::Ghost, &theme).clicked();
         });
         if go && !secret.is_empty() {
+            assert!(!form_qa_enabled(),"form QA must not authenticate");
             crate::scan::remote::set_secret(&host, secret);
             self.modal = None;
             self.start_session(Target::Ssh { host, path });
@@ -380,7 +553,13 @@ impl App {
         let mut close = false;
         let bd = modal_frame(ctx, self.modal_opened, Vec2::new(460.0, 220.0), &theme, |ui, card| {
             title(ui, card, &t, None, &theme);
-            wrapped(ui, card.left_top() + Vec2::new(28.0, 66.0), card.width() - 56.0, &message, font(13.0), theme.text_dim);
+            let body = Rect::from_min_max(card.left_top() + Vec2::new(28.0,66.0), card.right_bottom()-Vec2::new(28.0,72.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+                ui.set_clip_rect(body.intersect(ui.clip_rect()));
+                egui::ScrollArea::vertical().id_salt("error-details").max_height(body.height()).auto_shrink([false,false]).show(ui, |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(&message).font(font(13.0)).color(theme.text_dim)).wrap());
+                });
+            });
             let b = Rect::from_min_size(Pos2::new(card.right() - 128.0, card.bottom() - 60.0), Vec2::new(100.0, 36.0));
             close = widgets::button(ui, b, Id::new("err-ok"), tr("OK"), None, BtnStyle::Primary, &theme).clicked();
         });
@@ -432,38 +611,29 @@ impl App {
                 y += ((themes.len() + cols - 1) / cols) as f32 * (th + gap) + 12.0;
 
                 // language
-                let lang_row = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(w, 44.0));
-                {
-                    let p = ui.painter();
-                    p.text(Pos2::new(x0, lang_row.top() + 12.0), Align2::LEFT_CENTER, tr("Language"), bold(13.5), theme.text);
-                    p.text(Pos2::new(x0, lang_row.top() + 30.0), Align2::LEFT_CENTER, tr("Automatic follows your system language"), font(11.5), theme.text_dim);
-                }
+                let (lb, row_h) = setting_row(ui, "language", x0, y, w, 220.0, 32.0, tr("Language"), tr("Automatic follows your system language"), &theme);
                 let current = if s.language == "auto" {
                     trf("Automatic ({language})", &[("language", &crate::i18n::lang(crate::i18n::current()).native)])
                 } else {
                     crate::i18n::lang(&s.language).native.to_string()
                 };
-                let lb = Rect::from_min_size(Pos2::new(x0 + w - 220.0, lang_row.top() + 6.0), Vec2::new(220.0, 32.0));
                 lang_btn = lb;
                 if widgets::select(ui, lb, Id::new("lang-btn"), &current, picker, &theme).clicked() {
                     picker = !picker;
                 }
-                y += 50.0;
+                y += row_h;
 
                 // chart style: sunburst or treemap
-                {
-                    let p = ui.painter();
-                    p.text(Pos2::new(x0, y + 12.0), Align2::LEFT_CENTER, tr("Chart style"), bold(13.5), theme.text);
-                    p.text(Pos2::new(x0, y + 30.0), Align2::LEFT_CENTER, tr("Rings (sunburst) or nested boxes (treemap)"), font(11.5), theme.text_dim);
-                }
+                let (controls, row_h) = setting_row(ui, "chart-style", x0, y, w, 220.0, 32.0, tr("Chart style"), tr("Rings (sunburst) or nested boxes (treemap)"), &theme);
+                let cw = (controls.width() - 4.0) / 2.0;
                 for (k, (value, label)) in [("sunburst", tr("Sunburst")), ("treemap", tr("Treemap"))].into_iter().enumerate() {
-                    let r = Rect::from_min_size(Pos2::new(x0 + w - 220.0 + k as f32 * 112.0, y + 6.0), Vec2::new(108.0, 32.0));
+                    let r = Rect::from_min_size(Pos2::new(controls.left() + k as f32 * (cw+4.0), controls.top()), Vec2::new(cw, 32.0));
                     let style = if s.chart_style == value { BtnStyle::Primary } else { BtnStyle::Subtle };
                     if widgets::button(ui, r, Id::new(("chart-style", k)), label, None, style, &theme).clicked() {
                         s.chart_style = value.to_string();
                     }
                 }
-                y += 50.0;
+                y += row_h;
 
                 let rows: [(&str, &str, u8); 4] = [
                     (tr("Sound effects"), tr("Plops, crunches and a little fanfare"), 0),
@@ -472,11 +642,7 @@ impl App {
                     (tr("Stripe what can be cleaned"), tr("Caches, logs and leftovers that apps make again"), 7),
                 ];
                 for (label, sub, k) in rows {
-                    let r = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(w, 44.0));
-                    let p = ui.painter();
-                    p.text(Pos2::new(r.left(), r.top() + 12.0), Align2::LEFT_CENTER, label, bold(13.5), theme.text);
-                    p.text(Pos2::new(r.left(), r.top() + 30.0), Align2::LEFT_CENTER, sub, font(11.5), theme.text_dim);
-                    let tgl = Rect::from_center_size(Pos2::new(r.right() - 22.0, r.center().y), Vec2::new(44.0, 26.0));
+                    let (tgl, row_h) = setting_row(ui, &format!("toggle-{k}"), x0, y, w, 44.0, 26.0, label, sub, &theme);
                     let v = match k {
                         0 => &mut s.sound,
                         1 => &mut s.shader_fx,
@@ -484,14 +650,11 @@ impl App {
                         _ => &mut s.cleanup_stripes,
                     };
                     widgets::toggle(ui, tgl, Id::new(("set-toggle", k)), v, &theme);
-                    y += 46.0;
+                    y += row_h;
                 }
-                let p = ui.painter();
-                p.text(Pos2::new(x0, y + 12.0), Align2::LEFT_CENTER, tr("Chart depth"), bold(13.5), theme.text);
-                p.text(Pos2::new(x0, y + 30.0), Align2::LEFT_CENTER, trf("{rings} rings — fewer is faster on old machines", &[("rings", &s.rings)]), font(11.5), theme.text_dim);
-                let sr = Rect::from_min_size(Pos2::new(x0 + w - 200.0, y + 8.0), Vec2::new(200.0, 28.0));
+                let (sr,row_h) = setting_row(ui, "depth", x0, y, w, 200.0, 28.0, tr("Chart depth"), &trf("{rings} rings — fewer is faster on old machines", &[("rings", &s.rings)]), &theme);
                 widgets::stepper(ui, sr, Id::new("rings"), &mut s.rings, 3, 9, &theme);
-                y += 50.0;
+                y += row_h;
 
                 // system integration: the folder menu and the terminal command
                 let folder_menu = if cfg!(target_os = "macos") {
@@ -501,13 +664,9 @@ impl App {
                 } else {
                     tr("Adds “Scan with SquirrelDisk” to your file manager, or to its “Open with” menu")
                 };
-                let p = ui.painter();
-                p.text(Pos2::new(x0, y + 12.0), Align2::LEFT_CENTER, tr("Folder menu"), bold(13.5), theme.text);
-                let sub = widgets::truncate(p, folder_menu, &font(11.5), w - 60.0);
-                p.text(Pos2::new(x0, y + 30.0), Align2::LEFT_CENTER, sub, font(11.5), theme.text_dim);
-                let tgl = Rect::from_center_size(Pos2::new(x0 + w - 22.0, y + 22.0), Vec2::new(44.0, 26.0));
+                let (tgl,row_h) = setting_row(ui, "folder-menu", x0, y, w, 44.0, 26.0, tr("Folder menu"), folder_menu, &theme);
                 widgets::toggle(ui, tgl, Id::new("set-folder-menu"), &mut s.folder_menu, &theme);
-                y += 46.0;
+                y += row_h;
 
                 use super::integration::Cli;
                 let status = super::integration::cli_status();
@@ -519,13 +678,9 @@ impl App {
                     Cli::Taken(link) => trf("{path} already belongs to another program", &[("path", &link.display())]),
                     Cli::Unavailable(why) => why.clone(),
                 };
-                let p = ui.painter();
-                p.text(Pos2::new(x0, y + 12.0), Align2::LEFT_CENTER, tr("Command-line tool"), bold(13.5), theme.text);
-                let room = if matches!(status, Cli::Missing(_)) { w - 130.0 } else { w };
-                let sub = widgets::truncate(p, &sub, &font(11.5), room);
-                p.text(Pos2::new(x0, y + 30.0), Align2::LEFT_CENTER, sub, font(11.5), theme.text_dim);
-                if matches!(status, Cli::Missing(_)) {
-                    let b = Rect::from_min_size(Pos2::new(x0 + w - 116.0, y + 6.0), Vec2::new(116.0, 32.0));
+                let missing = matches!(status, Cli::Missing(_));
+                let (b,row_h) = setting_row(ui, "cli", x0, y, w, if missing {116.0} else {0.0}, 32.0, tr("Command-line tool"), &sub, &theme);
+                if missing {
                     let label = if installing { tr("Installing…") } else { tr("Install") };
                     if widgets::button_ex(ui, b, Id::new("cli-install"), label, None, BtnStyle::Subtle, &theme, !installing).clicked() {
                         let job = Arc::new(Mutex::new(None));
@@ -537,7 +692,7 @@ impl App {
                         self.cli_job = Some(job);
                     }
                 }
-                y += 50.0;
+                y += row_h;
 
                 // the legal notice the AGPL asks every interactive interface to show
                 y += 6.0;
@@ -560,6 +715,9 @@ impl App {
                 end_y = y - top + 16.0;
             });
             content_h = end_y;
+            let max_scroll = (content_h - body.height()).max(0.0);
+            let clamped = scroll.clamp(0.0,max_scroll);
+            if clamped != scroll { scroll = clamped; ui.ctx().request_repaint(); }
             if max_scroll > 0.0 {
                 // soft fades hint that there is more
                 let p = ui.painter();
@@ -630,7 +788,8 @@ impl App {
                     let p = ui.painter();
                     let fill = if selected { with_alpha(theme.accent, 0.35) } else { with_alpha(theme.surface, h) };
                     p.rect_filled(cell, widgets::cr(6.0), fill);
-                    p.text(Pos2::new(cell.left() + 10.0, cell.center().y), Align2::LEFT_CENTER, name, font(13.0), theme.text);
+                    let label = widgets::truncate(p, name, &font(13.0), cell.width()-20.0);
+                    p.text(Pos2::new(cell.left() + 10.0, cell.center().y), Align2::LEFT_CENTER, &label, font(13.0), theme.text);
                     if resp.hovered() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
@@ -740,20 +899,24 @@ impl App {
             y += 18.0;
             widgets::text_input(ui, Rect::from_min_size(Pos2::new(x0, y), Vec2::new(w, 38.0)), Id::new("ssh-path"), &mut path, "/", &theme);
             y += 50.0;
-            wrapped(
-                ui,
-                Pos2::new(x0, y),
-                w,
-                tr("SquirrelDisk installs a tiny agent in ~/.cache/squirreldisk on the server when possible, otherwise it uses find or du. If your key has a passphrase, you'll be asked for it."),
-                font(11.5),
-                theme.text_faint,
-            );
+            let note = tr("SquirrelDisk installs a tiny agent in ~/.cache/squirreldisk on the server when possible, otherwise it uses find or du. If your key has a passphrase, you'll be asked for it.");
+            let nr = Rect::from_min_max(Pos2::new(x0,y), Pos2::new(x0+w,card.bottom()-72.0));
+            if nr.height()>0.0 {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(nr), |ui| {
+                    ui.set_clip_rect(nr.intersect(ui.clip_rect()));
+                    egui::ScrollArea::vertical().id_salt("ssh-note").max_height(nr.height()).show(ui, |ui| {
+                        ui.add(egui::Label::new(egui::RichText::new(note).font(font(11.5)).color(theme.text_faint)).wrap());
+                    });
+                });
+            }
             let b = Rect::from_min_size(Pos2::new(card.right() - 150.0, card.bottom() - 60.0), Vec2::new(122.0, 36.0));
+            if form_qa_enabled(){mark("ssh-footer",b);}
             go |= widgets::button_ex(ui, b, Id::new("ssh-go"), tr("Connect"), Some(Icon::Bolt), BtnStyle::Primary, &theme, !host.trim().is_empty()).clicked();
             let c = Rect::from_min_size(Pos2::new(card.right() - 260.0, card.bottom() - 60.0), Vec2::new(100.0, 36.0));
             close |= widgets::button(ui, c, Id::new("ssh-cancel"), tr("Cancel"), None, BtnStyle::Ghost, &theme).clicked();
         });
         if go && !host.trim().is_empty() {
+            assert!(!form_qa_enabled(),"form QA must not connect to SSH");
             let h = host.trim().to_string();
             self.settings.ssh_history.retain(|x| x != &h);
             self.settings.ssh_history.insert(0, h.clone());
