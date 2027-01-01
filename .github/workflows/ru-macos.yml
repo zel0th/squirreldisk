@@ -65,20 +65,41 @@ jobs:
               window.titleVisibility = .hidden
               window.titlebarAppearsTransparent = true
               window.contentMinSize = NSSize(width: 860, height: 560)
-              window.setContentSize(target)
+              // Match the fixture's runtime path: eframe's initial size may be
+              // clamped, then winit requests InnerSize via AppKit setContentSize.
+              // Probe the already visible window, not the initial constructor.
               window.setFrameOrigin(NSPoint(x: visible.midX - window.frame.width / 2,
                                             y: visible.midY - window.frame.height / 2))
               window.makeKeyAndOrderFront(nil)
               app.activate(ignoringOtherApps: true)
               settle(1)
-              let actual = window.contentView?.bounds.size ?? .zero
-              let placed = id(window.screen) == display && id(NSScreen.main) == display
-              let fits = visible.insetBy(dx: -1, dy: -1).contains(window.frame)
-              let exact = abs(actual.width - target.width) <= 1 && abs(actual.height - target.height) <= 1
-              print("native_content=\(actual) layout=\(window.contentLayoutRect) window_frame=\(window.frame) window_display=\(String(describing: id(window.screen))) main_display=\(String(describing: id(NSScreen.main))) placed=\(placed) fits=\(fits) exact=\(exact)")
+              let sizes = [target, NSSize(width: 980, height: 620),
+                           NSSize(width: 860, height: 560)]
+              var verified = true
+              for requested in sizes {
+                  window.setContentSize(requested)
+                  let deadline = Date().addingTimeInterval(2)
+                  var actual = window.contentView?.bounds.size ?? .zero
+                  repeat {
+                      settle(0.1)
+                      actual = window.contentView?.bounds.size ?? .zero
+                      if abs(actual.width - requested.width) <= 1 &&
+                         abs(actual.height - requested.height) <= 1 { break }
+                  } while Date() < deadline
+                  // Require the content dimensions to remain stable for a second
+                  // layout pass; this is a platform capability gate, not a claim
+                  // about the Rust form itself.
+                  settle(0.25)
+                  actual = window.contentView?.bounds.size ?? .zero
+                  let placed = id(window.screen) == display && id(NSScreen.main) == display && window.isVisible
+                  let fits = visible.insetBy(dx: -1, dy: -1).contains(window.frame)
+                  let exact = abs(actual.width - requested.width) <= 1 && abs(actual.height - requested.height) <= 1
+                  print("requested=\(requested) native_content=\(actual) layout=\(window.contentLayoutRect) window_frame=\(window.frame) visible_frame=\(visible) window_display=\(String(describing: id(window.screen))) main_display=\(String(describing: id(NSScreen.main))) placed=\(placed) fits=\(fits) exact=\(exact)")
+                  verified = verified && placed && fits && exact
+              }
               window.orderOut(nil)
               window.close()
-              return placed && fits && exact
+              return verified
           }
           
           settle(1)
@@ -120,7 +141,7 @@ jobs:
                   exit(0)
               }
           }
-          fputs("Hosted display cannot provide a verified native 1180x760 content area; stopping before Rust build.\n", stderr)
+          fputs("Hosted display cannot provide the verified native 1180x760 → 980x620 → 860x560 runtime resize sequence; stopping before Rust build.\n", stderr)
           exit(1)
           SWIFT
           xcrun swiftc "$RUNNER_TEMP/sqd-display-preflight.swift" -o "$RUNNER_TEMP/sqd-display-preflight" 2>&1 | tee dist/display-preflight.txt
