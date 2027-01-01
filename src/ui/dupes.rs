@@ -887,15 +887,21 @@ impl App {
         let label_room=(left.width()-52.0-36.0-12.0).clamp(1.0,140.0);
         let labels: Vec<String> = d.places.iter().map(|pl| widgets::truncate(ui.painter(), &pl.label, &bold(12.5), label_room)).collect();
         let all_w: f32 = labels.iter().map(|l| chip_w(ui.painter(), l) + 8.0).sum();
-        // "Add place" in words when there is room, else just a +
-        let wide_add = all_w + 108.0 <= left.width() - 30.0;
-        let add_w = if wide_add { 100.0 } else { 28.0 };
+        // Measure the localized label, not a fixed English-sized button.
+        let add_label = tr("Add place");
+        let text_w = ui.painter().layout_no_wrap(add_label.to_string(), bold(12.5), Color32::WHITE).size().x;
+        let full_add_w = (text_w + 42.0).ceil().max(100.0);
+        let wide_add = all_w + full_add_w + 8.0 <= left.width().max(0.0);
+        let add_w = if wide_add { full_add_w } else { 28.0 };
         let mut remove = None;
         for (k, place) in d.places.iter().enumerate() {
             let label = &labels[k];
-            let rr = Rect::from_min_size(Pos2::new(x, chip_y), Vec2::new(chip_w(ui.painter(), label), 28.0));
+            let room_for_chip = (left.right() - add_w - 8.0 - x).max(0.0);
             let rest_w = if k + 1 == d.places.len() { 0.0 } else { 70.0 };
-            if rr.right() + rest_w > left.right() - add_w - 8.0 && k > 0 {
+            // Reserve the add control even when the first location alone is long.
+            let chip_label = widgets::truncate(ui.painter(), label, &bold(12.5), (room_for_chip - 52.0).max(0.0));
+            let rr = Rect::from_min_size(Pos2::new(x, chip_y), Vec2::new(chip_w(ui.painter(), &chip_label), 28.0));
+            if room_for_chip < 56.0 || (rr.right() + rest_w > left.right() - add_w - 8.0 && k > 0) {
                 // no room: say how many more
                 let more = trf("+{n} more", &[("n", &(d.places.len() - k))]);
                 let room=(left.right()-add_w-8.0-x).clamp(0.0,64.0);
@@ -918,7 +924,11 @@ impl App {
             p.rect_stroke(rr, cr(14.0), Stroke::new(1.0, edge), egui::StrokeKind::Inside);
             let (icon, col) = if error.is_some() { (Icon::Warning, theme.danger) } else { (place_icon(place.kind), place_color(k, &theme)) };
             widgets::draw_icon(p, icon, Rect::from_center_size(Pos2::new(rr.left() + 16.0, rr.center().y), Vec2::splat(14.0)), col);
-            p.text(Pos2::new(rr.left() + 30.0, rr.center().y), Align2::LEFT_CENTER, label, bold(12.5), theme.text);
+            let chip_text = p.text(Pos2::new(rr.left() + 30.0, rr.center().y), Align2::LEFT_CENTER, chip_label, bold(12.5), theme.text);
+            if super::modals::form_qa_enabled() {
+                super::modals::mark(format!("dupes-place-{k}-bounds"), rr);
+                super::modals::mark(format!("dupes-place-{k}-ink"), chip_text);
+            }
             let xr = Rect::from_center_size(Pos2::new(rr.right() - 13.0, rr.center().y), Vec2::splat(18.0));
             let xr_resp = ui.interact(xr, id.with("x"), Sense::click());
             let xh = ui.ctx().animate_bool_with_time(id.with("xh"), xr_resp.hovered(), 0.1);
@@ -944,8 +954,13 @@ impl App {
         p.rect_filled(add, cr(14.0), with_alpha(theme.accent, 0.12 * h));
         let plus_x = if wide_add { add.left() + 16.0 } else { add.center().x };
         widgets::draw_icon(p, Icon::Plus, Rect::from_center_size(Pos2::new(plus_x, add.center().y), Vec2::splat(11.0)), lerp_color(theme.text_dim, theme.accent, h));
+        if super::modals::form_qa_enabled() {
+            super::modals::mark("dupes-places-left", left);
+            super::modals::mark("dupes-add-button", add);
+        }
         if wide_add {
-            p.text(Pos2::new(add.left() + 28.0, add.center().y), Align2::LEFT_CENTER, tr("Add place"), bold(12.5), lerp_color(theme.text_dim, theme.text, h));
+            let ink = p.text(Pos2::new(add.left() + 28.0, add.center().y), Align2::LEFT_CENTER, add_label, bold(12.5), lerp_color(theme.text_dim, theme.text, h));
+            if super::modals::form_qa_enabled() { super::modals::mark("dupes-add-ink", ink); }
         }
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -954,8 +969,20 @@ impl App {
             d.add_menu = if d.add_menu.is_some() { None } else { Some(add.left_bottom() + Vec2::new(0.0, 6.0)) };
         }
         if d.places.is_empty() {
-            let note=widgets::truncate(ui.painter(),tr("Folders, disks, servers or cloud storage"),&font(12.0),left.right()-add.right()-12.0);
-            ui.painter().text(Pos2::new(add.right() + 12.0, add.center().y), Align2::LEFT_CENTER, note, font(12.0), theme.text_faint);
+            let note = tr("Folders, disks, servers or cloud storage");
+            let room = (left.right() - add.right() - 12.0).max(0.0);
+            if room >= 8.0 {
+                let p = ui.painter();
+                let mut g = p.layout(note.to_string(), font(12.0), theme.text_faint, room);
+                if g.size().y > add.height() || g.size().x > room {
+                    g = p.layout_no_wrap(widgets::truncate(p,note,&font(12.0),room),font(12.0),theme.text_faint);
+                }
+                let pos = Pos2::new(add.right()+12.0, add.center().y-g.size().y/2.0);
+                let ink = Rect::from_min_size(pos,g.size());
+                p.galley(pos,g,theme.text_faint);
+                ui.interact(ink,Id::new("dupes-add-note"),Sense::hover()).on_hover_text(note);
+                if super::modals::form_qa_enabled() { super::modals::mark("dupes-add-note-ink",ink); }
+            }
         }
         if let Some(k) = remove {
             d.remove_place(k);
@@ -1180,7 +1207,13 @@ impl App {
             } else {
                 tr("No duplicates found")
             };
-            lp.text(list.center() - Vec2::new(0.0, 20.0), Align2::CENTER_CENTER, msg, font(13.5), theme.text_dim);
+            let galley=lp.layout(msg.to_string(),font(13.5),theme.text_dim,(list.width()-20.0).max(1.0));
+            let sz=galley.size();
+            if sz.y<=list.height() {
+                let pos=Pos2::new(list.center().x-sz.x/2.0,(list.center().y-20.0-sz.y/2.0).clamp(list.top(),list.bottom()-sz.y));
+                if super::modals::form_qa_enabled(){super::modals::mark("dupes-empty-list-ink",Rect::from_min_size(pos,sz));}
+                lp.galley(pos,galley,theme.text_dim);
+            }
             return;
         }
         let top = list.top() - d.scroll;
@@ -1681,10 +1714,21 @@ fn dupes_preview(ui: &mut Ui, panel: Rect, d: &mut DupesUi, theme: &Theme) {
         let c = panel.center() - Vec2::new(0.0, 30.0);
         widgets::glow(&p, c, 70.0, with_alpha(theme.accent, 0.12));
         widgets::draw_icon(&p, Icon::Copies, Rect::from_center_size(c, Vec2::splat(44.0)), with_alpha(theme.accent, 0.8));
-        p.text(c + Vec2::new(0.0, 52.0), Align2::CENTER_CENTER, tr("Pick a file to see it here"), bold(14.0), theme.text);
-        let g = p.layout(tr("Photos, RAW files and videos show a preview. Every copy is listed with where it lives.").to_string(), font(12.0), theme.text_dim, inner.width() - 40.0);
-        let gw = g.size().x;
-        p.galley(Pos2::new(c.x - gw / 2.0, c.y + 66.0), g, theme.text_dim);
+        // Wrap each localized line and place the subtitle below the measured heading.
+        let width = (inner.width() - 12.0).max(1.0);
+        let heading = p.layout(tr("Pick a file to see it here").to_string(), bold(14.0), theme.text, width);
+        let desc = p.layout(tr("Photos, RAW files and videos show a preview. Every copy is listed with where it lives.").to_string(), font(12.0), theme.text_dim, (width - 20.0).max(1.0));
+        let height = heading.size().y + desc.size().y + 10.0;
+        let top = (c.y + 44.0).min(inner.bottom() - height);
+        let title_pos = Pos2::new(c.x - heading.size().x/2.0, top);
+        let desc_pos = Pos2::new(c.x - desc.size().x/2.0, top+heading.size().y+10.0);
+        if super::modals::form_qa_enabled() {
+            super::modals::mark("dupes-preview-inner", inner);
+            super::modals::mark("dupes-preview-heading-ink", Rect::from_min_size(title_pos,heading.size()));
+            super::modals::mark("dupes-preview-desc-ink", Rect::from_min_size(desc_pos,desc.size()));
+        }
+        p.galley(title_pos,heading,theme.text);
+        p.galley(desc_pos,desc,theme.text_dim);
         return;
     };
     let Some(gi) = d.group_by_id(gid) else {

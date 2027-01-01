@@ -2868,7 +2868,7 @@ dependencies = [
 
 [[package]]
 name = "squirreldisk"
-version = "2.7.0-ru.4"
+version = "2.7.0-ru.5"
 dependencies = [
  "eframe",
  "egui_glow",

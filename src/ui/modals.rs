@@ -154,7 +154,7 @@ impl App {
         use super::app::{Screen,Session,RcloneState};
         let mut q=self.form_qa.take().expect("QA state");
         let ctx=ui.ctx().clone();
-        let modes=["settings","ssh","ssh-auth","cloud-list","cloud-provider","cloud-form","duplicates","dupes-confirm","cleanup"];
+        let modes=["settings","ssh","ssh-auth","cloud-list","cloud-provider","cloud-form","duplicates","duplicates-empty","dupes-confirm","cleanup"];
         // Descending dimensions keep the same live form and its edit state
         // across both resize operations, rather than recreating it.
         let sizes=[(1180.0,760.0),(980.0,620.0),(860.0,560.0)];
@@ -203,6 +203,7 @@ impl App {
                 "cloud-provider"=>self.open_modal(Modal::CloudAccount(Box::new(super::cloud::AccountForm::new(String::new())))),
                 "cloud-form"=>self.open_modal(Modal::CloudAccount(Box::new(super::cloud::AccountForm::qa_long_form()))),
                 "duplicates"=>{self.dupes=Some(super::dupes::DupesUi::qa_long_form());self.screen=Screen::Dupes;}
+                "duplicates-empty"=>{self.dupes=Some(super::dupes::DupesUi::new());self.screen=Screen::Dupes;}
                 "dupes-confirm"=>{self.dupes=Some(super::dupes::DupesUi::qa_long_form());self.open_modal(Modal::DupesConfirm{ack:false,permanent:true});}
                 "cleanup"=>{
                     let target=Target::Folder("/SquirrelDisk-Form-QA".into());
@@ -235,7 +236,7 @@ impl App {
             self.marks.clear();clear_form_marks();
             let screen=ctx.content_rect();
             match mode {
-                "duplicates"=>self.dupes_ui(ui,screen),
+                "duplicates"|"duplicates-empty"=>self.dupes_ui(ui,screen),
                 "cleanup"=>self.cleanup_ui(ui,screen),
                 _=>self.modal_ui(&ctx)
             }
@@ -285,7 +286,24 @@ impl App {
                         let left=rect("dupes-left");let search=rect("dupes-search");let filters=rect("dupes-filters");let sort=rect("dupes-sort");let pref=rect("dupes-rule-preference");
                         let mut ok=inside(screen,left)&&inside(left,search)&&inside(left,filters)&&inside(left,sort)&&separated(search,filters)&&separated(search,sort)&&separated(filters,sort)&&horizontal(left,pref)&&rect("dupes-list").height()>0.0&&rect("dupes-list").bottom()<rect("dupes-actions").top();
                         for (k,r) in &self.marks{if k.starts_with("dupes-rule-") && k!="dupes-rule-preference"&&k!="dupes-rules-area" {ok&=horizontal(left,*r)&&separated(pref,*r);}}
-                        ok&&fields>=1
+                        let places=rect("dupes-places-left");let add=rect("dupes-add-button");
+                        ok&=inside(left,places)&&inside(places,add);
+                        if self.marks.contains_key("dupes-add-ink"){ok&=inside(add,rect("dupes-add-ink"));}
+                        let mut chips=0;
+                        for(k,r) in &self.marks{
+                            if let Some(prefix)=k.strip_suffix("-bounds").filter(|p|p.starts_with("dupes-place-")){
+                                chips+=1;ok&=inside(places,*r)&&separated(*r,add)&&inside(*r,rect(&format!("{prefix}-ink")));
+                            }
+                        }
+                        let preview=rect("dupes-preview-inner");
+                        ok&=inside(screen,preview)&&inside(preview,rect("dupes-preview-heading-ink"))&&inside(preview,rect("dupes-preview-desc-ink"))&&separated(rect("dupes-preview-heading-ink"),rect("dupes-preview-desc-ink"));
+                        ok&&fields>=1&&chips>=1
+                    }
+                    "duplicates-empty"=>{
+                        let left=rect("dupes-left");let places=rect("dupes-places-left");let add=rect("dupes-add-button");let note=rect("dupes-add-note-ink");
+                        let preview=rect("dupes-preview-inner");let heading=rect("dupes-preview-heading-ink");let desc=rect("dupes-preview-desc-ink");
+                        inside(screen,left)&&inside(left,places)&&inside(places,add)&&inside(add,rect("dupes-add-ink"))&&inside(places,note)&&separated(add,note)&&
+                        inside(screen,preview)&&inside(preview,heading)&&inside(preview,desc)&&separated(heading,desc)&&inside(rect("dupes-list"),rect("dupes-empty-list-ink"))
                     }
                     "dupes-confirm"=>inside(card,rect("dupes-confirm-body"))&&inside(card,rect("dupes-confirm-ack"))&&inside(card,rect("dupes-confirm-go"))&&rect("dupes-confirm-body").bottom()<=rect("dupes-confirm-ack").top()&&rect("dupes-confirm-ack").bottom()<=rect("dupes-confirm-go").top()&&!self.marks.contains_key("dupes-confirm-enabled"),
                     "cleanup"=>inside(screen,rect("cleanup-title"))&&inside(screen,rect("cleanup-again"))&&inside(screen,rect("cleanup-change"))&&separated(rect("cleanup-title"),rect("cleanup-again"))&&separated(rect("cleanup-title"),rect("cleanup-change")),

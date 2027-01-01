@@ -2,7 +2,7 @@ name: Russian macOS build and verify
 
 on:
   push:
-    branches: [codex/ru-macos-2.7.0, codex/ru-macos-2.7.0-ru.2, codex/ru-macos-2.7.0-ru.3, codex/ru-macos-2.7.0-ru.4]
+    branches: [codex/ru-macos-2.7.0, codex/ru-macos-2.7.0-ru.2, codex/ru-macos-2.7.0-ru.3, codex/ru-macos-2.7.0-ru.4, codex/ru-macos-2.7.0-ru.5]
   workflow_dispatch:
 
 permissions:
@@ -177,9 +177,9 @@ jobs:
           lipo -archs dist/SquirrelDisk.app/Contents/MacOS/SquirrelDisk | grep -Fx arm64
           BIN="$PWD/dist/SquirrelDisk.app/Contents/MacOS/SquirrelDisk"
           "$BIN" --version
-          "$BIN" --version | grep -Fx 'squirreldisk 2.7.0-ru.4'
+          "$BIN" --version | grep -Fx 'squirreldisk 2.7.0-ru.5'
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' dist/SquirrelDisk.app/Contents/Info.plist)" = 2.7.0
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' dist/SquirrelDisk.app/Contents/Info.plist)" = 2.7.4
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' dist/SquirrelDisk.app/Contents/Info.plist)" = 2.7.5
           dd if=/dev/zero of="$RUNNER_TEMP/sd-test/files/fixture.bin" bs=4096 count=16
           SQUIRRELDISK_CONFIG_DIR="$RUNNER_TEMP/sd-test/config" "$BIN" scan "$RUNNER_TEMP/sd-test/files" --fresh --json > dist/scan-fixture.json
           python3 - <<'PY'
@@ -294,8 +294,8 @@ jobs:
           print(content or "(no completed cases)",flush=True)
           lines=content.splitlines()
           assert result.returncode==0,result.returncode
-          expected={(lang,size,mode) for lang in ("ru","en") for size in ("1180x760","980x620","860x560") for mode in ("settings","ssh","ssh-auth","cloud-list","cloud-provider","cloud-form","duplicates","dupes-confirm","cleanup")}
-          assert len(lines)==54 and {tuple(x.split()[:3]) for x in lines}==expected,lines
+          expected={(lang,size,mode) for lang in ("ru","en") for size in ("1180x760","980x620","860x560") for mode in ("settings","ssh","ssh-auth","cloud-list","cloud-provider","cloud-form","duplicates","duplicates-empty","dupes-confirm","cleanup")}
+          assert len(lines)==60 and {tuple(x.split()[:3]) for x in lines}==expected,lines
           assert all("native_inner=missing" not in x and "actual=missing" not in x and "attempted=true" in x and "initialized=true" in x and "resize=true" in x and "field_bounds=true" in x and "separated=true" in x and "retained=true" in x and "input_events=none" in x and "pass=true" in x for x in lines),lines
           PY4
       - name: Upload diagnostic evidence only on failure
