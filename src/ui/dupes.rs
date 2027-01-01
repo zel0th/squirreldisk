@@ -1576,7 +1576,7 @@ fn dupes_rules(ui: &mut Ui, r: Rect, d: &mut DupesUi, theme: &Theme) -> f32 {
         let rr = place(&mut x, &mut y, tw + 56.0);
         if super::modals::form_qa_enabled(){super::modals::mark(format!("dupes-rule-{k}"),rr);}
         let id = Id::new(("dupes-rule", k));
-        let resp = ui.interact(rr, id, Sense::click());
+        let resp = ui.interact(rr, id, Sense::click()).on_hover_text(rule.pattern.as_str());
         let h = ui.ctx().animate_bool_with_time(id.with("h"), resp.hovered(), 0.1);
         let on = ui.ctx().animate_bool_with_time(id.with("on"), rule.on, 0.15);
         p.rect_filled(rr, cr(14.0), lerp_color(with_alpha(theme.bg_bottom, 0.5), with_alpha(theme.ok, 0.16), on));
@@ -1628,7 +1628,7 @@ fn dupes_rules(ui: &mut Ui, r: Rect, d: &mut DupesUi, theme: &Theme) -> f32 {
         let tw = p.layout_no_wrap(label.to_string(), bold(12.5), Color32::WHITE).size().x;
         let rr = place(&mut x, &mut y, tw + 40.0);
         let id = Id::new("dupes-rule-add");
-        let resp = ui.interact(rr, id, Sense::click()).on_hover_text(&rule.pattern);
+        let resp = ui.interact(rr, id, Sense::click());
         let h = ui.ctx().animate_bool_with_time(id, resp.hovered(), 0.1);
         p.rect_stroke(rr, cr(14.0), Stroke::new(1.0, lerp_color(with_alpha(theme.stroke, 0.9), theme.accent, h)), egui::StrokeKind::Inside);
         widgets::draw_icon(&p, Icon::Plus, Rect::from_center_size(Pos2::new(rr.left() + 16.0, rr.center().y), Vec2::splat(10.0)), lerp_color(theme.text_dim, theme.accent, h));
