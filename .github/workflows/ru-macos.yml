@@ -156,14 +156,40 @@ jobs:
           report=pathlib.Path("dist/native-form-report.txt").resolve()
           env=dict(os.environ,MARKETING_DEMO="1",SQD_NATIVE_FORM_REPORT=str(report),SQUIRRELDISK_CONFIG_DIR=str(root),SQD_WINDOW="1180x760")
           b=str(pathlib.Path("dist/SquirrelDisk.app/Contents/MacOS/SquirrelDisk").resolve())
-          result=subprocess.run([b],env=env,check=False,timeout=180)
-          content=report.read_text() if report.exists() else "(no report)"
-          print(content,flush=True)
+          status=pathlib.Path("dist/native-form-status.txt").resolve()
+          report.touch()
+          try:
+              result=subprocess.run([b],env=env,check=False,timeout=180)
+              status.write_text(f"process_exit={result.returncode}\n")
+          except subprocess.TimeoutExpired:
+              status.write_text("process_timeout=true after=180s\n")
+              print("Native form diagnostic timed out; partial report follows",flush=True)
+              print(report.read_text() or "(no completed cases)",flush=True)
+              raise SystemExit(1)
+          except OSError as error:
+              status.write_text(f"process_launch_error={type(error).__name__}\n")
+              print(report.read_text() or "(no completed cases)",flush=True)
+              raise
+          content=report.read_text()
+          print(content or "(no completed cases)",flush=True)
           lines=content.splitlines()
           assert result.returncode==0,result.returncode
-          assert len(lines)==54 and all("resize=true" in x and "field_bounds=true" in x and "separated=true" in x and "retained=true" in x and "pass=true" in x for x in lines),lines
+          expected={(lang,size,mode) for lang in ("ru","en") for size in ("1180x760","980x620","860x560") for mode in ("settings","ssh","ssh-auth","cloud-list","cloud-provider","cloud-form","duplicates","dupes-confirm","cleanup")}
+          assert len(lines)==54 and {tuple(x.split()[:3]) for x in lines}==expected,lines
+          assert all("native_inner=missing" not in x and "actual=missing" not in x and "attempted=true" in x and "initialized=true" in x and "resize=true" in x and "field_bounds=true" in x and "separated=true" in x and "retained=true" in x and "input_events=none" in x and "pass=true" in x for x in lines),lines
           PY4
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+      - name: Upload diagnostic evidence only on failure
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: squirreldisk-ru4-form-diagnostic-failure
+          path: |
+            dist/native-form-report.txt
+            dist/native-form-status.txt
+          if-no-files-found: ignore
+      - name: Upload verified package only after all gates pass
+        if: success()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: squirreldisk-russian-arm64
           path: |

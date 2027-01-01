@@ -122,18 +122,31 @@ pub(super) fn wrapped(ui: &Ui, pos: Pos2, width: f32, text: &str, f: egui::FontI
 /// runs inside eframe's actual native-window UI callback and requests native
 /// viewport sizes. No input events invoke scan, connection or deletion.
 pub struct FormQa {
-    report: std::path::PathBuf,
+    report: std::fs::File,
     index: usize,
     phase: u8,
     frames: usize,
     started: Instant,
-    text: String,
     ok: bool,
 }
 impl FormQa {
     pub fn from_env() -> Option<Self> {
         if !form_qa_enabled() {return None;}
-        Some(Self {report:std::env::var_os("SQD_NATIVE_FORM_REPORT")?.into(),index:0,phase:0,frames:0,started:Instant::now(),text:String::new(),ok:true})
+        let path=std::env::var_os("SQD_NATIVE_FORM_REPORT")?;
+        let report=std::fs::File::create(path).unwrap_or_else(|e|{
+            eprintln!("native form QA cannot create its diagnostic report: {e}");
+            std::process::exit(1);
+        });
+        Some(Self {report,index:0,phase:0,frames:0,started:Instant::now(),ok:true})
+    }
+    /// Persist every completed/failed case before proceeding so a timeout
+    /// or later window failure cannot erase the preceding evidence.
+    fn record(&mut self,line:&str) {
+        use std::io::Write;
+        if let Err(e)=writeln!(self.report,"{line}").and_then(|_|self.report.flush()).and_then(|_|self.report.sync_data()) {
+            eprintln!("native form QA could not persist a case: {e}");
+            std::process::exit(1);
+        }
     }
 }
 impl App {
@@ -148,16 +161,25 @@ impl App {
         let languages=["ru","en"];
         let combo=q.index/(sizes.len()*modes.len());
         if combo>=languages.len(){
-            let out=std::fs::write(&q.report,&q.text).is_ok();
-            std::process::exit(if q.ok&&out{0}else{1});
+            std::process::exit(if q.ok{0}else{1});
         }
         let lang=languages[combo];
         let size=sizes[q.index%sizes.len()];
         let mode=modes[(q.index/sizes.len())%modes.len()];
         let first_size=q.index%sizes.len()==0;
-        let layout=ctx.content_rect().size();
-        let actual=ctx.input(|i|i.viewport().inner_rect.map(|r|r.size())).unwrap_or(layout);
-        let reached=(actual.x-size.0).abs()<=8.0&&(actual.y-size.1).abs()<=8.0;
+        let content=ctx.content_rect().size();
+        let layout=ui.max_rect().size();
+        let (inner,monitor,native_ppp)=ctx.input(|i|{
+            let viewport=i.viewport();
+            (viewport.inner_rect,viewport.monitor_size,viewport.native_pixels_per_point)
+        });
+        // The native size must be observed, never inferred from the layout.
+        let actual=inner.map(|r|r.size());
+        let reached=actual.is_some_and(|a|(a.x-size.0).abs()<=8.0&&(a.y-size.1).abs()<=8.0);
+        let dims=|v:Option<Vec2>|v.map(|s|format!("{:.2}x{:.2}",s.x,s.y)).unwrap_or_else(||"missing".into());
+        let native_inner=inner.map(|r|format!("{:.2},{:.2},{:.2},{:.2}",r.min.x,r.min.y,r.max.x,r.max.y)).unwrap_or_else(||"missing".into());
+        let native_scale=native_ppp.map(|p|format!("{p:.3}")).unwrap_or_else(||"missing".into());
+        let observed=format!("native_inner={native_inner} actual={} monitor={} content={:.2}x{:.2} layout={:.2}x{:.2} native_ppp={native_scale} pixels_per_point={:.3}",dims(actual),dims(monitor),content.x,content.y,layout.x,layout.y,ctx.pixels_per_point());
         if q.phase==0 {
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(size.0,size.1)));
             q.started=Instant::now();q.phase=1;q.frames=0;
@@ -196,8 +218,19 @@ impl App {
             q.phase=2;q.frames=0;
         } else if q.phase==1 && q.started.elapsed()>std::time::Duration::from_secs(8) {
             q.ok=false;
-            q.text.push_str(&format!("{lang} {}x{} actual={}x{} {mode} resize=false pass=false\n",size.0,size.1,actual.x,actual.y));
-            q.index+=1;q.phase=0;
+            if first_size {
+                // Without the initial 1180x760 window, this form was never
+                // opened. Do not render the previous form at smaller sizes.
+                q.record(&format!("{lang} {}x{} {mode} {observed} attempted=true initialized=false status=start_size_unreachable resize=false pass=false",size.0,size.1));
+                for skipped in &sizes[1..] {
+                    q.record(&format!("{lang} {}x{} {mode} attempted=false initialized=false status=not_initialized observed_at=failed_start {observed} resize=false pass=false",skipped.0,skipped.1));
+                }
+                q.index+=sizes.len();
+            } else {
+                q.record(&format!("{lang} {}x{} {mode} {observed} attempted=true initialized=true status=resize_timeout resize=false pass=false",size.0,size.1));
+                q.index+=1;
+            }
+            q.phase=0;
         } else if q.phase==2 {
             self.marks.clear();clear_form_marks();
             let screen=ctx.content_rect();
@@ -269,7 +302,7 @@ impl App {
                 };
                 let pass=reached&&fields_ok&&detail&&retained;
                 q.ok&=pass;
-                q.text.push_str(&format!("{lang} {}x{} actual={}x{} layout={}x{} {mode} resize={reached} fields={fields} field_bounds={fields_ok} separated={detail} retained={retained} pass={pass}\n",size.0,size.1,actual.x,actual.y,layout.x,layout.y));
+                q.record(&format!("{lang} {}x{} {mode} {observed} attempted=true initialized=true status=rendered resize={reached} fields={fields} field_bounds={fields_ok} separated={detail} retained={retained} input_events=none pass={pass}",size.0,size.1));
                 q.index+=1;q.phase=0;
             }
         }
