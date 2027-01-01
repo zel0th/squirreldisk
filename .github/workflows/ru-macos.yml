@@ -26,6 +26,105 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Verify hosted display can fit native resize fixtures
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cat > "$RUNNER_TEMP/sqd-display-preflight.swift" <<'SWIFT'
+          import AppKit
+          import CoreGraphics
+          import Foundation
+          
+          let app = NSApplication.shared
+          _ = app.setActivationPolicy(.regular)
+          let display = CGMainDisplayID()
+          let target = NSSize(width: 1180, height: 760)
+          
+          func settle(_ seconds: TimeInterval) {
+              RunLoop.current.run(until: Date().addingTimeInterval(seconds))
+          }
+          func id(_ screen: NSScreen?) -> CGDirectDisplayID? {
+              (screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+          }
+          func mainScreen() -> NSScreen? {
+              NSScreen.screens.first { id($0) == display }
+          }
+          func probe() -> Bool {
+              guard let screen = mainScreen() else {
+                  print("No AppKit screen for CGMainDisplayID \(display)")
+                  return false
+              }
+              let visible = screen.visibleFrame
+              print("display=\(display) frame=\(screen.frame) visible=\(visible) scale=\(screen.backingScaleFactor)")
+              // Spare space for the menu bar, titlebar, Dock and centering margins.
+              guard visible.width >= target.width + 16, visible.height >= target.height + 40 else { return false }
+              let window = NSWindow(contentRect: NSRect(origin: .zero, size: target),
+                                    styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                                    backing: .buffered, defer: false, screen: screen)
+              window.isReleasedWhenClosed = false
+              window.titleVisibility = .hidden
+              window.titlebarAppearsTransparent = true
+              window.contentMinSize = NSSize(width: 860, height: 560)
+              window.setContentSize(target)
+              window.setFrameOrigin(NSPoint(x: visible.midX - window.frame.width / 2,
+                                            y: visible.midY - window.frame.height / 2))
+              window.makeKeyAndOrderFront(nil)
+              app.activate(ignoringOtherApps: true)
+              settle(1)
+              let actual = window.contentView?.bounds.size ?? .zero
+              let placed = id(window.screen) == display && id(NSScreen.main) == display
+              let fits = visible.insetBy(dx: -1, dy: -1).contains(window.frame)
+              let exact = abs(actual.width - target.width) <= 1 && abs(actual.height - target.height) <= 1
+              print("native_content=\(actual) layout=\(window.contentLayoutRect) window_frame=\(window.frame) window_display=\(String(describing: id(window.screen))) main_display=\(String(describing: id(NSScreen.main))) placed=\(placed) fits=\(fits) exact=\(exact)")
+              window.orderOut(nil)
+              window.close()
+              return placed && fits && exact
+          }
+          
+          settle(1)
+          if probe() {
+              print("Hosted display preflight passed without mode change")
+              exit(0)
+          }
+          // Use only modes already exposed by the hosted OS. Do not assume pixel size
+          // is logical size or that a VM supports creating a new display.
+          let modes = (CGDisplayCopyAllDisplayModes(display, nil) as? [CGDisplayMode]) ?? []
+          print("available_modes=\(modes.map { "\($0.width)x\($0.height) logical, \($0.pixelWidth)x\($0.pixelHeight) pixels, id=\($0.ioDisplayModeID)" })")
+          let candidates = modes.filter { $0.width >= 1280 && $0.height >= 900 }
+              .sorted {
+                  if $0.width * $0.height == $1.width * $1.height {
+                      return $0.pixelWidth * $0.pixelHeight < $1.pixelWidth * $1.pixelHeight
+                  }
+                  return $0.width * $0.height < $1.width * $1.height
+              }
+          var tried = Set<String>()
+          for mode in candidates where tried.insert(String(mode.ioDisplayModeID)).inserted {
+              var configuration: CGDisplayConfigRef?
+              let begun = CGBeginDisplayConfiguration(&configuration)
+              guard begun == .success, let config = configuration else {
+                  print("begin=\(begun.rawValue)")
+                  break
+              }
+              let configured = CGConfigureDisplayWithDisplayMode(config, display, mode, nil)
+              guard configured == .success else {
+                  print("configure=\(configured.rawValue) mode=\(mode.ioDisplayModeID)")
+                  CGCancelDisplayConfiguration(config)
+                  continue
+              }
+              let completed = CGCompleteDisplayConfiguration(config, .forSession)
+              print("mode=\(mode.width)x\(mode.height) complete=\(completed.rawValue)")
+              guard completed == .success else { continue }
+              settle(2)
+              if probe() {
+                  print("Hosted display preflight passed with session mode \(mode.ioDisplayModeID)")
+                  exit(0)
+              }
+          }
+          fputs("Hosted display cannot provide a verified native 1180x760 content area; stopping before Rust build.\n", stderr)
+          exit(1)
+          SWIFT
+          xcrun swiftc "$RUNNER_TEMP/sqd-display-preflight.swift" -o "$RUNNER_TEMP/sqd-display-preflight" 2>&1 | tee dist/display-preflight.txt
+          "$RUNNER_TEMP/sqd-display-preflight" 2>&1 | tee -a dist/display-preflight.txt
       - uses: dtolnay/rust-toolchain@stable
       - name: Check Russian dictionary coverage
         run: |
@@ -186,6 +285,7 @@ jobs:
           path: |
             dist/native-form-report.txt
             dist/native-form-status.txt
+            dist/display-preflight.txt
           if-no-files-found: ignore
       - name: Upload verified package only after all gates pass
         if: success()
@@ -200,4 +300,5 @@ jobs:
             dist/delete-dialog-report.txt
             dist/partial-scan-report.json
             dist/native-form-report.txt
+            dist/display-preflight.txt
           if-no-files-found: error
