@@ -2248,28 +2248,27 @@ impl App {
         let job = self.dupes.as_ref().and_then(|d| d.removing.clone())?;
         let (total, done, freed) = (job.total.load(Ordering::Relaxed), job.done.load(Ordering::Relaxed), job.freed.load(Ordering::Relaxed));
         let finished = job.finished.load(Ordering::Relaxed);
+        let errors=job.errors.lock().unwrap().clone();
+        let outcome=super::modals::RemovalOutcome::from(finished,job.cancel.load(Ordering::Relaxed),done,total,errors.len());
         if finished && finished_at.is_none() {
             finished_at = Some(Instant::now());
-            self.sfx(Sfx::Success);
+            match outcome{super::modals::RemovalOutcome::Success=>self.sfx(Sfx::Success),
+               super::modals::RemovalOutcome::Problems=>self.sfx(Sfx::Error),_=>{}}
         }
-        let errors = job.errors.lock().unwrap().clone();
         let mut close = false;
-        let h = if finished && !errors.is_empty() { 300.0 } else { 220.0 };
+        let h = if !errors.is_empty() {420.0}else{220.0};
         modal_frame_static(ctx, self.modal_opened, Vec2::new(500.0, h), &theme, |ui, card| {
-            let title = if finished { tr("Done") } else { tr("Removing copies…") };
+            let title=outcome.label();
             let sub = trf("{size} freed", &[("size", &fmt_size(freed))]);
             super::modals::title(ui, card, title, Some(&sub), &theme);
             let x0 = card.left() + 28.0;
             let w = card.width() - 56.0;
             let bar = Rect::from_min_size(Pos2::new(x0, card.top() + 104.0), Vec2::new(w, 8.0));
-            widgets::progress_bar(ui.painter(), bar, Some(done as f32 / total.max(1) as f32), &theme, self.time, if finished { Some(theme.ok) } else { None });
+            widgets::progress_bar(ui.painter(), bar, Some(done as f32 / total.max(1) as f32), &theme, self.time, if finished {Some(outcome.color(&theme))}else{None});
             ui.painter().text(Pos2::new(x0, bar.bottom() + 16.0), Align2::LEFT_CENTER, trf("{done} of {total}", &[("done", &fmt_count(done)), ("total", &fmt_count(total))]), font(12.0), theme.text_dim);
-            if finished && !errors.is_empty() {
-                let mut text = trf("{n} could not be removed:", &[("n", &errors.len())]);
-                for e in errors.iter().take(3) {
-                    text += &format!("\n{e}");
-                }
-                super::modals::wrapped(ui, Pos2::new(x0, bar.bottom() + 36.0), w, &text, font(11.5), theme.warn);
+            if !errors.is_empty(){
+                let region=Rect::from_min_max(Pos2::new(x0,bar.bottom()+34.0),Pos2::new(card.right()-28.0,card.bottom()-70.0));
+                super::modals::removal_error_details(ui,region,&errors,&theme,Id::new(("dupes-errors",self.modal_opened)));
             }
             if finished {
                 let b = Rect::from_min_size(Pos2::new(card.right() - 28.0 - 110.0, card.bottom() - 60.0), Vec2::new(110.0, 36.0));
@@ -2281,13 +2280,13 @@ impl App {
                 }
             }
         });
-        ctx.request_repaint_after(Duration::from_millis(100));
+        if !finished {ctx.request_repaint_after(Duration::from_millis(100));}
         if close {
             if let Some(d) = self.dupes.as_mut() {
                 d.poll();
                 d.removing = None;
             }
-            if freed > 0 {
+            if outcome==super::modals::RemovalOutcome::Success && freed > 0 {
                 self.toasts.push(trf("{size} freed", &[("size", &fmt_size(freed))]), theme.ok);
             }
             return None;

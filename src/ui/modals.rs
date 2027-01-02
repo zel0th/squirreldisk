@@ -34,6 +34,66 @@ fn dialog_qa_enabled() -> bool {
 pub(super) fn clear_form_marks() { MARKS.with(|m| m.borrow_mut().clear()); }
 pub(super) fn take_form_marks() -> Vec<(String, Rect)> { MARKS.with(|m| std::mem::take(&mut *m.borrow_mut())) }
 
+/// A finished worker is not necessarily a successful removal. In particular
+/// done counts attempts, and cancellation can leave some items untouched.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum RemovalOutcome { Running, Success, Stopped, Problems }
+impl RemovalOutcome {
+    pub(super) fn from(finished: bool, cancelled: bool, done: u64, total: u64, errors: usize) -> Self {
+        if !finished { Self::Running }
+        else if cancelled && done < total { Self::Stopped }
+        else if errors > 0 || done < total { Self::Problems }
+        else { Self::Success }
+    }
+    pub(super) fn label(self) -> &'static str {
+        match self { Self::Running => tr("Removing copies…"), Self::Success => tr("Done"),
+            Self::Stopped => tr("Stopped"), Self::Problems => tr("Completed with problems") }
+    }
+    pub(super) fn color(self, theme: &Theme) -> Color32 {
+        match self { Self::Success => theme.ok, Self::Stopped | Self::Problems => theme.warn,
+            Self::Running => theme.danger }
+    }
+    fn key(self) -> &'static str {
+        match self { Self::Running=>"running", Self::Success=>"success", Self::Stopped=>"stopped", Self::Problems=>"problems" }
+    }
+}
+
+/// Show every error in bounded pages, with wrapped full text and a scrollable
+/// body. Do not silently drop all but the first three paths.
+pub(super) fn removal_error_details(ui: &mut Ui, region: Rect, errors: &[String], theme: &Theme, id: Id) {
+    if errors.is_empty() || region.height() < 45.0 { return; }
+    const PAGE: usize=10;
+    let pages=errors.len().div_ceil(PAGE);
+    let mut page=ui.ctx().data_mut(|d|d.get_temp::<usize>(id).unwrap_or(0)).min(pages-1);
+    let p=ui.painter();
+    p.rect_filled(region, cr(10.0), with_alpha(theme.warn,0.12));
+    let caption=if errors.len()==1{tr("1 problem").to_string()}else{trf("{count} problems", &[("count",&errors.len())])};
+    p.text(region.left_top()+Vec2::new(12.0,12.0),Align2::LEFT_CENTER,caption,bold(12.0),theme.warn);
+    let body_top=if pages>1{
+        let y=region.top()+24.0;
+        let prev=Rect::from_min_size(Pos2::new(region.left()+8.0,y),Vec2::new(98.0,26.0));
+        let next=Rect::from_min_size(Pos2::new(region.right()-106.0,y),Vec2::new(98.0,26.0));
+        let before=page;
+        if widgets::button_ex(ui,prev,id.with("prev"),tr("Previous"),None,BtnStyle::Subtle,theme,page>0).clicked(){page-=1;}
+        if widgets::button_ex(ui,next,id.with("next"),tr("Next"),None,BtnStyle::Subtle,theme,page+1<pages).clicked(){page+=1;}
+        if before!=page {ui.ctx().data_mut(|d|d.insert_temp(id,page));}
+        ui.painter().text(Pos2::new(region.center().x,y+13.0),Align2::CENTER_CENTER,format!("{} / {}",page+1,pages),font(11.5),theme.text_dim);
+        if dialog_qa_enabled(){mark("removal-error-next",next);mark(format!("removal-error-page-{page}"),region);}
+        y+30.0
+    }else{region.top()+26.0};
+    let body=Rect::from_min_max(Pos2::new(region.left()+10.0,body_top),region.right_bottom()-Vec2::new(10.0,8.0));
+    if body.height()<=0.0{return;}
+    if dialog_qa_enabled(){mark("removal-errors",region);mark("removal-error-body",body);}
+    ui.scope_builder(egui::UiBuilder::new().max_rect(body),|ui|{
+        ui.set_clip_rect(body.intersect(ui.clip_rect()));
+        egui::ScrollArea::vertical().id_salt(id.with(page)).max_height(body.height()).auto_shrink([false,false]).show(ui,|ui|{
+            for e in errors.iter().skip(page*PAGE).take(PAGE){
+                ui.add(egui::Label::new(egui::RichText::new(e).font(font(11.5)).color(theme.text_dim)).wrap());
+            }
+        });
+    });
+}
+
 /// Draws backdrop + card; returns whether the backdrop was clicked.
 pub(super) fn modal_frame(ctx: &egui::Context, opened: Instant, size: Vec2, theme: &Theme, add: impl FnOnce(&mut Ui, Rect)) -> bool {
     let screen = ctx.content_rect();
@@ -379,6 +439,14 @@ impl App {
                     let modes_fit = (0..4).all(|k| self.marks.contains_key(&format!("mode-{k}-fits")));
                     let ack_required = !self.marks.contains_key("del-go-enabled");
                     let before = labels && footer && warning_fits && modes_fit && ack_required;
+                    let review_next=rect("delete-review-next");
+                    let first_page=self.marks.contains_key("delete-review-page-0") && inside(body,review_next);
+                    for pressed in [true,false]{
+                        let mut raw=input();let pos=review_next.center();
+                        raw.events=vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}];
+                        self.marks.clear();let _=ctx.run_ui(raw,|ui|self.modal_ui(ui.ctx()));
+                    }
+                    let review_ok=first_page && self.marks.contains_key("delete-review-page-1");
                     // Click inside the actual label, not the checkbox glyph.
                     let point = ack_text.center();
                     for pressed in [true, false] {
@@ -390,9 +458,9 @@ impl App {
                     let toggled = matches!(&self.modal, Some(Modal::ConfirmDelete { ack: true, .. }));
                     let enabled = self.marks.contains_key("del-go-enabled");
                     let expected_enabled = selected < 2; // backup destinations intentionally empty
-                    let pass = before && toggled && enabled == expected_enabled;
+                    let pass = before && review_ok && toggled && enabled == expected_enabled;
                     success &= pass;
-                    text.push_str(&format!("{language} {width}x{height} mode={selected} in_bounds={before} labels={labels} footer={footer} warning={warning_fits} modes={modes_fit} ack_required={ack_required} label_click={toggled} action_enabled={enabled} pass={pass}\n"));
+                    text.push_str(&format!("{language} {width}x{height} mode={selected} in_bounds={before} labels={labels} footer={footer} warning={warning_fits} modes={modes_fit} review_all={review_ok} ack_required={ack_required} label_click={toggled} action_enabled={enabled} pass={pass}\n"));
                 }
             }
         }
@@ -436,6 +504,43 @@ impl App {
                 let pass = geometry && skipped;
                 success &= pass;
                 text.push_str(&format!("FDA {language} {width}x{height} in_bounds={geometry} header={header} buttons={buttons} text={text_fits} demo_skip={skipped} pass={pass}\n"));
+            }
+        }
+        // A fake already-finished progress object drives the exact result
+        // modal; it never creates a worker or performs any file operation.
+        for language in ["ru","en"] {
+            crate::i18n::set_language(language);
+            for (width,height) in [(860.0,560.0),(1180.0,760.0)]{
+                for (kind,cancelled,done,error_count) in [("success",false,12u64,0usize),("problems",false,12,12),("stopped",true,3,12)]{
+                    let job=Arc::new(crate::delete::DeleteProgress::default());
+                    job.total_items.store(12,Ordering::Relaxed);job.done_items.store(done,Ordering::Relaxed);
+                    job.finished.store(true,Ordering::Relaxed);job.cancel.store(cancelled,Ordering::Relaxed);
+                    *job.errors.lock().unwrap()=(0..error_count).map(|i|format!("Synthetic problem {i}: /fixture/{}", "Long-name-".repeat(12))).collect();
+                    self.sessions[0].delete=Some(job.clone());
+                    self.open_modal(Modal::Deleting{session:0,finished_at:Some(Instant::now())});
+                    self.modal_opened=Instant::now()-std::time::Duration::from_secs(1);
+                    let ctx=egui::Context::default();super::app::install_fonts(&ctx,language,false);
+                    let input=||egui::RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,Vec2::new(width,height))),..Default::default()};
+                    for _ in 0..3{self.marks.clear();let _=ctx.run_ui(input(),|ui|self.modal_ui(ui.ctx()));}
+                    let rect=|key:&str|self.marks.get(key).copied().unwrap_or(Rect::NOTHING);
+                    let card=rect(&format!("delete-result-{kind}"));let label=rect("delete-result-label");let close=rect("delete-result-close");
+                    let inside=|outer:Rect,inner:Rect|inner.is_positive()&&outer.contains(inner.min)&&outer.contains(inner.max);
+                    let status=inside(card,label)&&inside(card,close)&&!label.intersects(close);
+                    let mut details=error_count==0 && !self.marks.contains_key("removal-errors");
+                    if error_count>0{
+                        let region=rect("removal-errors");let body=rect("removal-error-body");let next=rect("removal-error-next");
+                        details=inside(card,region)&&inside(region,body)&&inside(region,next)&&region.bottom()<close.top();
+                        for pressed in [true,false]{
+                            let pos=next.center();let mut raw=input();
+                            raw.events=vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}];
+                            self.marks.clear();let _=ctx.run_ui(raw,|ui|self.modal_ui(ui.ctx()));
+                        }
+                        details&=self.marks.contains_key("removal-error-page-1");
+                    }
+                    let pass=status&&details&&job.errors.lock().unwrap().len()==error_count;
+                    success&=pass;text.push_str(&format!("OUTCOME {language} {width}x{height} {kind} status={status} error_review={details} pass={pass}\n"));
+                    self.sessions[0].delete=None;self.modal=None;
+                }
             }
         }
         success &= std::fs::write(report, text).is_ok();
@@ -1020,6 +1125,10 @@ impl App {
         let mut confirm = false;
         let mut browse = false;
         let qa = dialog_qa_enabled();
+        const REVIEW_PAGE:usize=5;
+        let review_id=Id::new(("delete-review",self.modal_opened));
+        let review_pages=items.len().div_ceil(REVIEW_PAGE).max(1);
+        let mut review_page=ctx.data_mut(|d|d.get_temp::<usize>(review_id).unwrap_or(0)).min(review_pages-1);
         // The footer remains visible at the minimum window size; the details
         // scroll rather than sharing fixed coordinates with the action buttons.
         let bd = modal_frame(ctx, self.modal_opened, Vec2::new(720.0, 760.0), &theme, |ui, card| {
@@ -1049,9 +1158,22 @@ impl App {
                     let x0 = ui.cursor().min.x;
                     let start_y = ui.cursor().min.y;
                     let mut y = start_y;
+                    // Review every selected path without allocating widgets
+                    // for an arbitrarily large cleanup. The pager is at the
+                    // beginning of the scroll body, not hidden below long names.
+                    if review_pages>1 {
+                        let prev=Rect::from_min_size(Pos2::new(x0,y),Vec2::new(104.0,26.0));
+                        let next=Rect::from_min_size(Pos2::new(x0+w-104.0,y),Vec2::new(104.0,26.0));
+                        if widgets::button_ex(ui,prev,review_id.with("prev"),tr("Previous"),None,BtnStyle::Subtle,&theme,review_page>0).clicked(){review_page-=1;}
+                        if widgets::button_ex(ui,next,review_id.with("next"),tr("Next"),None,BtnStyle::Subtle,&theme,review_page+1<review_pages).clicked(){review_page+=1;}
+                        ui.ctx().data_mut(|d|d.insert_temp(review_id,review_page));
+                        ui.painter().text(Pos2::new(x0+w/2.0,y+13.0),Align2::CENTER_CENTER,format!("{} / {}",review_page+1,review_pages),font(12.0),theme.text_dim);
+                        if qa{mark("delete-review-next",next);mark(format!("delete-review-page-{review_page}"),next);}
+                        y+=34.0;
+                    }
                     // All warnings and full paths are wrapped, including long
                     // path components; no ellipsis hides a safety warning.
-                    for it in items.iter().take(5) {
+                    for it in items.iter().skip(review_page*REVIEW_PAGE).take(REVIEW_PAGE) {
                         let p = ui.painter();
                         let (icon, col, note) = match &it.verdict {
                             Verdict::Ok => (Icon::Check, theme.ok, None),
@@ -1076,9 +1198,6 @@ impl App {
                         if let Some(note) = note { p.galley(Pos2::new(tx, ty), note, col); }
                         p.text(Pos2::new(r.right() - 12.0, r.top() + 16.0), Align2::RIGHT_CENTER, fmt_size(it.size), bold(12.5), theme.text_dim);
                         y += h + 6.0;
-                    }
-                    if items.len() > 5 {
-                        y += wrapped(ui, Pos2::new(x0, y), w, &trf("and {count} more…", &[("count", &(items.len() - 5))]), font(12.0), theme.text_faint) + 8.0;
                     }
                     y += 8.0;
                     let gap = 10.0;
@@ -1158,7 +1277,8 @@ impl App {
                 3 => backup_remote.contains(':'),
                 _ => true,
             };
-            let enabled = mode == selected && !ok_items.is_empty() && backup_ok && (!caution || ack);
+            let mode_available=match selected{0=>local,1|2=>true,3=>local && has_rclone,_=>false};
+            let enabled = mode == selected && mode_available && !ok_items.is_empty() && backup_ok && (!caution || ack);
             let label = match selected {
                 0 => tr("Move to Trash"),
                 2 | 3 => tr("Back up & delete"),
@@ -1213,44 +1333,44 @@ impl App {
         let theme = self.theme.clone();
         let Some(job) = self.sessions.get(session).and_then(|s| s.delete.clone()) else { return None };
         let finished = job.finished.load(Ordering::Relaxed);
+        let errors = job.errors.lock().unwrap().clone();
+        let items_done=job.done_items.load(Ordering::Relaxed);
+        let items_total=job.total_items.load(Ordering::Relaxed);
+        let outcome=RemovalOutcome::from(finished,job.cancel.load(Ordering::Relaxed),items_done,items_total,errors.len());
         if finished && finished_at.is_none() {
             finished_at = Some(Instant::now());
-            let errs = job.errors.lock().unwrap().len();
             let freed = job.freed.load(Ordering::Relaxed);
-            if freed > 0 {
+            if outcome==RemovalOutcome::Success && freed > 0 {
                 self.sfx(Sfx::Success);
                 let colors: Vec<Color32> = theme.wheel.iter().map(|c| Color32::from_rgb(c[0], c[1], c[2])).collect();
                 self.particles.confetti(ctx.content_rect(), &colors);
-            } else if errs > 0 {
+            } else if outcome==RemovalOutcome::Problems {
                 self.sfx(Sfx::Error);
             }
         }
         let frac = job.fraction();
         let freed = job.freed.load(Ordering::Relaxed);
         let total = job.total_bytes.load(Ordering::Relaxed);
-        let errors = job.errors.lock().unwrap().clone();
         let phase = job.phase.lock().unwrap().clone();
         let current = job.current.lock().unwrap().clone();
         let backup = job.backup_location.lock().unwrap().clone();
-        let items_done = job.done_items.load(Ordering::Relaxed);
-        let items_total = job.total_items.load(Ordering::Relaxed);
         let mut close = false;
         let mut cancel = false;
-        let h = 380.0 + if errors.is_empty() { 0.0 } else { 90.0 };
+        let h = if errors.is_empty() {380.0}else{520.0};
         let time = self.time;
         modal_frame(ctx, self.modal_opened, Vec2::new(520.0, h), &theme, |ui, card| {
             let p = ui.painter();
             let c = Pos2::new(card.center().x, card.top() + 120.0);
-            let disp = ui.ctx().animate_value_with_time(Id::new("del-frac"), if finished { 1.0 } else { frac }, 0.25);
+            let disp = ui.ctx().animate_value_with_time(Id::new("del-frac"), if outcome==RemovalOutcome::Success {1.0}else{frac}, 0.25);
             // glowing ring
-            widgets::glow(p, c, 110.0, with_alpha(if finished { theme.ok } else { theme.danger }, 0.18));
+            widgets::glow(p, c, 110.0, with_alpha(outcome.color(&theme),0.18));
             p.circle_stroke(c, 70.0, Stroke::new(10.0, with_alpha(theme.bg_bottom, 0.8)));
             let n = 120;
             let seg = ((disp * n as f32) as usize).max(1);
             for i in 0..seg {
                 let a0 = -TAU / 4.0 + TAU * i as f32 / n as f32;
                 let a1 = -TAU / 4.0 + TAU * (i + 1) as f32 / n as f32;
-                let col = lerp_color(theme.accent2, if finished { theme.ok } else { theme.danger }, i as f32 / n as f32);
+                let col = lerp_color(theme.accent2, outcome.color(&theme), i as f32 / n as f32);
                 p.line_segment([c + Vec2::angled(a0) * 70.0, c + Vec2::angled(a1) * 70.0], Stroke::new(10.0, col));
             }
             if !finished {
@@ -1258,8 +1378,15 @@ impl App {
                 p.circle_filled(c + Vec2::angled(a) * 86.0, 3.0, with_alpha(theme.danger, 0.8));
             }
             if finished {
-                widgets::draw_icon(p, Icon::Check, Rect::from_center_size(c - Vec2::new(0.0, 14.0), Vec2::splat(30.0)), theme.ok);
-                p.text(c + Vec2::new(0.0, 22.0), Align2::CENTER_CENTER, tr("Done"), display(18.0), theme.text);
+                let icon=if outcome==RemovalOutcome::Success{Icon::Check}else{Icon::Warning};
+                widgets::draw_icon(p,icon,Rect::from_center_size(c-Vec2::new(0.0,14.0),Vec2::splat(30.0)),outcome.color(&theme));
+                let label=p.layout(outcome.label().to_string(),display(14.0),theme.text,126.0);
+                let label_pos=c+Vec2::new(-label.size().x/2.0,15.0);
+                if dialog_qa_enabled(){
+                    mark(format!("delete-result-{}",outcome.key()),card);
+                    mark("delete-result-label",Rect::from_min_size(label_pos,label.size()));
+                }
+                p.galley(label_pos,label,theme.text);
             } else {
                 p.text(c - Vec2::new(0.0, 6.0), Align2::CENTER_CENTER, format!("{:.0}%", disp * 100.0), display(30.0), theme.text);
                 p.text(c + Vec2::new(0.0, 22.0), Align2::CENTER_CENTER, format!("{items_done} / {items_total}"), font(12.0), theme.text_dim);
@@ -1273,24 +1400,27 @@ impl App {
             p.text(Pos2::new(card.center().x, y), Align2::CENTER_CENTER, headline, bold(15.0), theme.text);
             y += 24.0;
             let sub = if finished {
-                backup.map(|b| trf("Backup saved to {path}", &[("path", &b)])).unwrap_or_else(|| tr("The squirrel is pleased.").into())
+                backup.map(|b| if outcome==RemovalOutcome::Success {trf("Backup saved to {path}", &[("path",&b)])}
+                    else {trf("Backup location (verify): {path}", &[("path",&b)])}).unwrap_or_else(|| {
+                    if outcome==RemovalOutcome::Success{tr("The squirrel is pleased.").into()}else{outcome.label().into()}
+                })
             } else {
                 current.clone()
             };
-            let sub = widgets::truncate(p, &sub, &font(11.5), card.width() - 60.0);
-            p.text(Pos2::new(card.center().x, y), Align2::CENTER_CENTER, sub, font(11.5), theme.text_faint);
+            let short = widgets::truncate(p, &sub, &font(11.5), card.width() - 60.0);
+            p.text(Pos2::new(card.center().x, y), Align2::CENTER_CENTER, &short, font(11.5), theme.text_faint);
+            if short!=sub{
+                ui.interact(Rect::from_center_size(Pos2::new(card.center().x,y),Vec2::new(card.width()-56.0,24.0)),
+                    Id::new("delete-full-location"),Sense::hover()).on_hover_text(sub);
+            }
             y += 24.0;
-            if !errors.is_empty() {
-                let r = Rect::from_min_size(Pos2::new(card.left() + 28.0, y), Vec2::new(card.width() - 56.0, 80.0));
-                p.rect_filled(r, cr(10.0), with_alpha(theme.danger, 0.12));
-                p.text(r.left_top() + Vec2::new(12.0, 14.0), Align2::LEFT_CENTER, if errors.len() == 1 { tr("1 problem").to_string() } else { trf("{count} problems", &[("count", &errors.len())]) }, bold(12.0), theme.danger);
-                for (k, e) in errors.iter().take(3).enumerate() {
-                    let e = widgets::truncate(p, e, &font(11.0), r.width() - 24.0);
-                    p.text(r.left_top() + Vec2::new(12.0, 32.0 + k as f32 * 15.0), Align2::LEFT_CENTER, e, font(11.0), theme.text_dim);
-                }
+            if !errors.is_empty(){
+                let r=Rect::from_min_max(Pos2::new(card.left()+28.0,y),Pos2::new(card.right()-28.0,card.bottom()-70.0));
+                removal_error_details(ui,r,&errors,&theme,Id::new(("delete-errors",session,self.modal_opened)));
             }
             let b = Rect::from_min_size(Pos2::new(card.center().x - 60.0, card.bottom() - 58.0), Vec2::new(120.0, 38.0));
             if finished {
+                if dialog_qa_enabled(){mark("delete-result-close",b);}
                 close = widgets::button(ui, b, Id::new("del-close"), tr("Close"), None, BtnStyle::Primary, &theme).clicked();
             } else {
                 cancel = widgets::button(ui, b, Id::new("del-stop"), tr("Stop"), Some(Icon::Close), BtnStyle::Subtle, &theme).clicked();
@@ -1369,4 +1499,18 @@ fn current_year() -> i64 {
     let mp = (5 * doy + 2) / 153;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     yoe + era * 400 + if m <= 2 { 1 } else { 0 }
+}
+
+#[cfg(test)]
+mod removal_outcome_tests {
+    use super::RemovalOutcome as O;
+    #[test]
+    fn finished_is_not_success_after_error_or_cancel() {
+        assert_eq!(O::from(false,false,1,3,0),O::Running);
+        assert_eq!(O::from(true,false,3,3,0),O::Success);
+        assert_eq!(O::from(true,false,3,3,1),O::Problems);
+        assert_eq!(O::from(true,true,1,3,0),O::Stopped);
+        assert_eq!(O::from(true,false,1,3,0),O::Problems);
+        assert_eq!(O::from(true,true,3,3,0),O::Success); // late stop request
+    }
 }

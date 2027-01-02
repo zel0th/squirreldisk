@@ -433,5 +433,10 @@
   "Check SquirrelDisk disk access": "Проверьте доступ SquirrelDisk к диску",
   "macOS denied access to protected folders in this process. If access is already enabled, quit and reopen SquirrelDisk. You can also scan accessible folders now.": "macOS ограничила доступ к защищённым папкам для текущего процесса. Если разрешение уже выдано, завершите работу SquirrelDisk и откройте его снова. Можно продолжить сканирование доступных папок.",
   "Inaccessible folders are skipped. This reminder is shown at most once per launch.": "Недоступные папки пропускаются. Напоминание показывается не чаще одного раза за запуск.",
-  "Inaccessible folders are skipped.": "Недоступные папки пропускаются."
+  "Inaccessible folders are skipped.": "Недоступные папки пропускаются.",
+  "Stopped": "Остановлено",
+  "Completed with problems": "Завершено с проблемами",
+  "Backup location (verify): {path}": "Расположение резервной копии (проверьте): {path}",
+  "Previous": "Назад",
+  "Next": "Далее"
 }

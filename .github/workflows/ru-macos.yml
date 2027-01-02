@@ -2,7 +2,7 @@ name: Russian macOS build and verify
 
 on:
   push:
-    branches: [codex/ru-macos-2.7.0, codex/ru-macos-2.7.0-ru.2, codex/ru-macos-2.7.0-ru.3, codex/ru-macos-2.7.0-ru.4, codex/ru-macos-2.7.0-ru.5]
+    branches: [codex/ru-macos-2.7.0, codex/ru-macos-2.7.0-ru.2, codex/ru-macos-2.7.0-ru.3, codex/ru-macos-2.7.0-ru.4, codex/ru-macos-2.7.0-ru.5, codex/ux-removal-2.7.0-ru.6]
   workflow_dispatch:
 
 permissions:
@@ -177,7 +177,7 @@ jobs:
           lipo -archs dist/SquirrelDisk.app/Contents/MacOS/SquirrelDisk | grep -Fx arm64
           BIN="$PWD/dist/SquirrelDisk.app/Contents/MacOS/SquirrelDisk"
           "$BIN" --version
-          "$BIN" --version | grep -Fx 'squirreldisk 2.7.0-ru.5'
+          "$BIN" --version | grep -Fx 'squirreldisk 2.7.0-ru.6'
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' dist/SquirrelDisk.app/Contents/Info.plist)" = 2.7.0
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' dist/SquirrelDisk.app/Contents/Info.plist)" = 2.7.5
           dd if=/dev/zero of="$RUNNER_TEMP/sd-test/files/fixture.bin" bs=4096 count=16
@@ -222,7 +222,9 @@ jobs:
           print(content, flush=True)
           lines = content.splitlines()
           assert result.returncode == 0, result.returncode
-          assert len(lines) == 20 and all("pass=true" in line for line in lines), lines
+          assert len(lines) == 32 and all("pass=true" in line for line in lines), lines
+          assert sum(x.startswith("OUTCOME ") for x in lines) == 12, lines
+          assert sum("review_all=true" in x for x in lines) == 16, lines
           assert sum(x.startswith("FDA ") for x in lines) == 4, lines
           PY2
       - name: Verify partial scan with a disposable POSIX-permission fixture
@@ -302,7 +304,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: squirreldisk-ru4-form-diagnostic-failure
+          name: squirreldisk-ru6-form-diagnostic-failure
           path: |
             dist/native-form-report.txt
             dist/native-form-status.txt
@@ -312,7 +314,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: squirreldisk-russian-arm64
+          name: squirreldisk-russian-arm64-ru6
           path: |
             dist/SquirrelDisk-macOS-app.zip
             dist/SHA256SUMS
