@@ -1,0 +1,137 @@
+name: Publish approved and verified SquirrelDisk 2.7.0-ru.5
+on:
+  push:
+    branches: [codex/publish-squirreldisk-ru.5]
+    paths: ['.github/workflows/publish-squirreldisk-ru5-verified.yml']
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: squirreldisk-publish-ru5
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'zel0th/squirreldisk' && github.ref == 'refs/heads/codex/publish-squirreldisk-ru.5'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: zel0th/squirreldisk
+    steps:
+      - name: Verify exact native run, tests and package
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha=a52ca3f62981d302b20aa3eec6689db9ab8d8fd6
+          gh api repos/zel0th/squirreldisk/actions/runs/53204399972 > run.json
+          jq -e --arg sha "$sha" '.head_sha == $sha and .run_attempt == 3 and .status == "completed" and .conclusion == "success"' run.json >/dev/null
+          gh api repos/zel0th/squirreldisk/actions/runs/53204399972/attempts/3/jobs > jobs.json
+          jq -e 'any(.jobs[]; .id == 164834737646 and .name == "verify" and .conclusion == "success" and ([.steps[] | select(.conclusion == "success") | .name] | contains(["Verify hosted Apple Silicon", "Check Russian dictionary coverage", "Check privacy surface and legacy flags", "Unit tests and release binary", "Bundle and verify disposable scan", "Verify actual native AppKit menu across language switches", "Verify cleanup and permission dialogs at minimum and standard dimensions", "Verify partial scan with a disposable POSIX-permission fixture", "Verify hosted display can fit native resize fixtures", "Verify actual native window resize and responsive forms", "Upload verified package only after all gates pass"])))' jobs.json >/dev/null
+          gh api repos/zel0th/squirreldisk/actions/artifacts/18437312073 > meta.json
+          jq -e --arg sha "$sha" '.workflow_run.id == 53204399972 and .workflow_run.head_sha == $sha and .expired == false and .size_in_bytes == 5118371 and .digest == "sha256:04ac698b2c92e0db582bff229e1020ee8eab857ae5ff00ac7ac334ae563f234b"' meta.json >/dev/null
+          gh api repos/zel0th/squirreldisk/actions/artifacts/18437312073/zip > native.zip
+          echo '04ac698b2c92e0db582bff229e1020ee8eab857ae5ff00ac7ac334ae563f234b  native.zip' | sha256sum -c
+          test "$(wc -c < native.zip)" = 5118371
+          unzip -tq native.zip
+          python3 - <<'PY'
+          import hashlib, io, json, pathlib, plistlib, zipfile
+          def h(data):
+              return hashlib.sha256(data).hexdigest()
+          with zipfile.ZipFile('native.zip') as z:
+              assert sorted(z.namelist()) == sorted(['SquirrelDisk-macOS-app.zip','SHA256SUMS','scan-fixture.json','native-menu-report.txt','delete-dialog-report.txt','partial-scan-report.json','native-form-report.txt','display-preflight.txt']), z.namelist()
+              assert z.testzip() is None
+              inner = z.read('SquirrelDisk-macOS-app.zip')
+              manifest = z.read('SHA256SUMS')
+              scan = z.read('scan-fixture.json')
+              report = z.read('native-menu-report.txt')
+              assert (len(inner),h(inner)) == (5122057,'76cb1b2a62b9a7e966e62652ff96c1f12d029f9255c1b8ad9c6986a393757200')
+              assert (len(manifest),h(manifest)) == (93,'92eea542a9eadc7c9b9c16e3e68c5491b1f013a89f9ce1bed2eda1066725418a')
+              assert manifest.decode() == h(inner)+'  SquirrelDisk-macOS-app.zip\n'
+              assert (len(scan),h(scan)) == (225,'40dbfb1356492d69509365599f9fc0bcfdeeb053131ba6d31fe4900779fe1bf5')
+              fixture = json.loads(scan)
+              assert fixture['files'] == 1 and fixture['size'] == 65536
+              assert any(n['name']=='fixture.bin' and n['size']==65536 for n in fixture['children'])
+              assert (len(report),h(report)) == (786,'0fd17ffca52374645841fbffa16cddc90e529dbb6a31c44510a7b71e00f4da18')
+              lines = report.decode().splitlines()
+              assert [l.split(':',1)[0] for l in lines] == ['ru','en','ru','fr','ru']
+              assert all('111111' in l for l in lines) and lines[0] == lines[2] == lines[4]
+              assert 'О программе SquirrelDisk' in lines[0] and 'Quit SquirrelDisk' in lines[1] and 'Quitter SquirrelDisk' in lines[3]
+              dialog = z.read('delete-dialog-report.txt')
+              assert (len(dialog),h(dialog)) == (2714,'c16d9698415f0bd2098a81ee64295416706694a4c3a774d035333c00959f6fd9')
+              dlines = dialog.decode().splitlines()
+              assert len(dlines) == 20 and all('pass=true' in l for l in dlines)
+              assert sum(l.startswith('FDA ') for l in dlines) == 4
+              assert all('in_bounds=true' in l for l in dlines)
+              partial = z.read('partial-scan-report.json')
+              assert (len(partial),h(partial)) == (260,'4e2ef4b2c1614afb3e60bebdd6f873899ad5bc57df9911c842584363ad781951')
+              result = json.loads(partial)
+              assert set(result) == {'bulk','std'}
+              assert all(v == {'visible_files':1,'visible_bytes':65536,'denied_directory':True,'denied_files_counted':0} for v in result.values())
+              forms = z.read('native-form-report.txt')
+              assert (len(forms),h(forms)) == (20094,'5dc96d993329ecf8303d3a84ced8b2faebcfd3da4b707ac948e4a4300b64793e')
+              flines = forms.decode().splitlines()
+              expected = {(lang,size,form) for lang in ('ru','en') for size in ('1180x760','980x620','860x560') for form in ('settings','ssh','ssh-auth','cloud-list','cloud-provider','cloud-form','duplicates','duplicates-empty','dupes-confirm','cleanup')}
+              assert len(flines)==60 and {tuple(l.split()[:3]) for l in flines}==expected
+              assert all(all(k in l for k in ('attempted=true','initialized=true','resize=true','field_bounds=true','separated=true','retained=true','input_events=none','pass=true')) and 'native_inner=missing' not in l and 'actual=missing' not in l for l in flines)
+              preflight = z.read('display-preflight.txt')
+              assert (len(preflight),h(preflight)) == (1552,'3b752a5ec24ed78c9de8e04a21ac20f05726f58c6fd3b12b512e6c0eea41f221')
+              assert preflight.decode().count('placed=true fits=true exact=true') == 3
+              with zipfile.ZipFile(io.BytesIO(inner)) as app:
+                  assert app.testzip() is None
+                  root = 'SquirrelDisk.app/Contents/'
+                  p = plistlib.loads(app.read(root+'Info.plist'))
+                  assert p['CFBundleShortVersionString']=='2.7.0'
+                  assert p['CFBundleVersion']=='2.7.5'
+                  assert p['CFBundleIdentifier']=='com.squirreldisk.app'
+                  assert p['CFBundleExecutable']=='SquirrelDisk'
+                  exe = app.read(root+'MacOS/SquirrelDisk')
+                  assert len(exe)==10137904 and exe[:8].hex()=='cffaedfe0c000001'
+                  assert b'2.7.0-ru.5' in exe
+                  assert h(exe)=='d0bea491071667ca6ebdf33984fb1eb4d7d3e6078817585bb4236449134201ea'
+                  assert root+'_CodeSignature/CodeResources' in app.namelist()
+                  assert h(app.read(root+'Resources/LICENSE'))=='8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef'
+                  assert h(app.read(root+'Resources/README.ru.md'))=='94995a24d27985cc10f604b0cf5c6bb29d4f95091c453591aa60b7f42221ee14'
+              # Publish only the checked app and checksum, never CI diagnostic paths.
+              out = pathlib.Path('release')
+              out.mkdir()
+              (out/'SquirrelDisk-macOS-app.zip').write_bytes(inner)
+              (out/'SHA256SUMS').write_bytes(manifest)
+          PY
+          (cd release && sha256sum -c SHA256SUMS && unzip -tq SquirrelDisk-macOS-app.zip)
+      - name: Publish only after remote asset verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=v2.7.0-ru.5
+          sha=a52ca3f62981d302b20aa3eec6689db9ab8d8fd6
+          if gh release view "$tag" >/dev/null 2>&1 || gh api repos/zel0th/squirreldisk/git/ref/tags/"$tag" >/dev/null 2>&1; then
+            echo "Release or tag already exists; refusing to replace it." >&2
+            exit 1
+          fi
+          cat > notes.md <<'NOTES'
+          ## Русский
+          - Исправлены перекрытия текста кнопки добавления места и правой панели предпросмотра в пустом разделе поиска дубликатов; ширина кнопки рассчитывается по переводу интерфейса.
+          - Перенос длинных подписей и проверка масштабирования в русском и английском интерфейсе, включая пустой и заполненный поиск дубликатов.
+          - Сохранены защитные подтверждения удаления и обработки доступа к диску. Встроенные обновления и спонсорская статистика отсутствуют; обновление через Homebrew.
+          - Неофициальный форк SquirrelDisk (Adileo Barone и соавторы), GNU AGPL-3.0.
+          ## English
+          - Corrected duplicate-finder empty-state label overlap: measured add-location button width and wrapped preview text.
+          - Preserved entered values, layout and previous safeguards; no in-app updates or sponsor analytics. Source: [exact commit](https://github.com/zel0th/squirreldisk/tree/a52ca3f62981d302b20aa3eec6689db9ab8d8fd6), GNU AGPL-3.0.
+          ## Verification / Проверки
+          [Native hosted Apple Silicon run](https://github.com/zel0th/squirreldisk/actions/runs/53204399972), attempt 3: 63 tests passed, zero failed, three ignored. All 60 native form resize cases at 1180×760, 980×620, 860×560 in Russian/English passed using synthetic fields; all 20 prior dialogs passed. Native menus across RU/EN/RU/FR/RU, privacy guards, disposable scan, partial-scan fixture, ARM64 bundle and strict ad hoc signature passed. No actual user file deletion or change to disk permissions tested. Not Apple-notarized.
+          NOTES
+          gh release create "$tag" release/SquirrelDisk-macOS-app.zip release/SHA256SUMS --target "$sha" --title 'SquirrelDisk 2.7.0-ru.5 — responsive forms' --notes-file notes.md --draft --prerelease
+          rid=$(gh api repos/zel0th/squirreldisk/releases --paginate | jq -s -er --arg tag "$tag" --arg sha "$sha" '[.[][] | select(.tag_name == $tag and .target_commitish == $sha and .draft == true and .prerelease == true)] | if length == 1 then .[0].id else error("Expected one exact matching draft") end')
+          gh api repos/zel0th/squirreldisk/releases/"$rid"/assets > assets.json
+          jq -e 'length == 2 and all(.[]; .state == "uploaded")' assets.json >/dev/null
+          for f in release/*; do
+            name=$(basename "$f")
+            digest=$(sha256sum "$f" | cut -d' ' -f1)
+            size=$(stat -c %s "$f")
+            jq -e --arg n "$name" --arg digest "sha256:$digest" --argjson size "$size" 'any(.[]; .name == $n and .digest == $digest and .size == $size)' assets.json >/dev/null
+          done
+          gh release edit "$tag" --draft=false --prerelease
+          gh api repos/zel0th/squirreldisk/git/ref/tags/"$tag" | jq -e --arg sha "$sha" '.object.type == "commit" and .object.sha == $sha' >/dev/null
+          gh api repos/zel0th/squirreldisk/releases/tags/"$tag" > release.json
+          jq -e --arg sha "$sha" --arg tag "$tag" '.tag_name == $tag and .target_commitish == $sha and .draft == false and .prerelease == true and ([.assets[].name] | sort == ["SHA256SUMS","SquirrelDisk-macOS-app.zip"])' release.json >/dev/null
+          jq '{tag_name, target_commitish, draft, prerelease, assets: [.assets[] | {name, size, digest}]}' release.json
