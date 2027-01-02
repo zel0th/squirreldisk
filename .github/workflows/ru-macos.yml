@@ -20,9 +20,14 @@ jobs:
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
+          set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$(uname -m)" = arm64
+          sw_vers
           xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 27
+          test "$(xcrun --sdk macosx --show-sdk-version | cut -d. -f1)" = 27
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
@@ -34,12 +39,12 @@ jobs:
           import AppKit
           import CoreGraphics
           import Foundation
-          
+
           let app = NSApplication.shared
           _ = app.setActivationPolicy(.regular)
           let display = CGMainDisplayID()
           let target = NSSize(width: 1180, height: 760)
-          
+
           func settle(_ seconds: TimeInterval) {
               RunLoop.current.run(until: Date().addingTimeInterval(seconds))
           }
@@ -101,7 +106,7 @@ jobs:
               window.close()
               return verified
           }
-          
+
           settle(1)
           if probe() {
               print("Hosted display preflight passed without mode change")
@@ -179,7 +184,18 @@ jobs:
           "$BIN" --version
           "$BIN" --version | grep -Fx 'squirreldisk 2.7.0-ru.6'
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' dist/SquirrelDisk.app/Contents/Info.plist)" = 2.7.0
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' dist/SquirrelDisk.app/Contents/Info.plist)" = 2.7.5
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' dist/SquirrelDisk.app/Contents/Info.plist)" = 2.7.6
+          test "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' dist/SquirrelDisk.app/Contents/Info.plist)" = 11.0
+          {
+            echo "verification_platform=macOS27"
+            echo "source_commit=$(git rev-parse HEAD)"
+            sw_vers
+            uname -m
+            xcodebuild -version
+            xcrun --sdk macosx --show-sdk-version
+            rustc -Vv
+            xcrun vtool -show-build "$BIN"
+          } | tee dist/native-environment.txt
           dd if=/dev/zero of="$RUNNER_TEMP/sd-test/files/fixture.bin" bs=4096 count=16
           SQUIRRELDISK_CONFIG_DIR="$RUNNER_TEMP/sd-test/config" "$BIN" scan "$RUNNER_TEMP/sd-test/files" --fresh --json > dist/scan-fixture.json
           python3 - <<'PY'
@@ -309,6 +325,7 @@ jobs:
             dist/native-form-report.txt
             dist/native-form-status.txt
             dist/display-preflight.txt
+            dist/native-environment.txt
           if-no-files-found: ignore
       - name: Upload verified package only after all gates pass
         if: success()
@@ -324,4 +341,5 @@ jobs:
             dist/partial-scan-report.json
             dist/native-form-report.txt
             dist/display-preflight.txt
+            dist/native-environment.txt
           if-no-files-found: error
